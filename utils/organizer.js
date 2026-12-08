@@ -1,5 +1,5 @@
 import { raceTimeout } from './async.js'
-import { normalizeZone } from './spatial.js'
+import { normalizeZone, normalizeBox } from './spatial.js'
 
 export const GOALS = [
   { id: 'work', name: '腾出工作空间', hint: '优先清出能工作学习的区域' },
@@ -15,19 +15,25 @@ export const EXAMPLE_PLAN = {
       title: '清空中央',
       description: '把桌面中央的书本和纸张先搬到左侧空位。',
       from: 'c',
-      to: 'w'
+      to: 'w',
+      box: [380, 440, 600, 620],
+      targetBox: [130, 440, 320, 620]
     },
     {
       title: '给水杯挪位',
       description: '把右侧水杯移到右上角，避开铺纸区域。',
       from: 'e',
-      to: 'ne'
+      to: 'ne',
+      box: [700, 470, 840, 610],
+      targetBox: [670, 220, 820, 380]
     },
     {
       title: '书本归拢',
       description: '把左边的书竖着叠整齐，靠桌边放稳。',
       from: 'w',
-      to: 'w'
+      to: 'w',
+      box: [130, 440, 320, 620],
+      targetBox: [130, 440, 320, 620]
     }
   ]
 }
@@ -38,11 +44,11 @@ const AVAILABILITY_TIMEOUT_MS = 8000
 const ANALYZE_TIMEOUT_MS = 40000
 
 const SYSTEM_PROMPT =
-  '你是桌面空间整理助手，只能依据用户给的桌面照片和整理目标给出步骤。规则：' +
+  '你是智能眼镜 AR 桌面整理助手，只能依据用户拍下的桌面照片和整理目标给出步骤。规则：' +
   '一，只描述照片里看得见的东西，看不清的写进 uncertainties，不要猜。' +
   '二，不要假设用户有照片里没出现的收纳盒、抽屉或空位。' +
   '三，不建议丢弃任何物品，去留由用户自己决定。' +
-  '四，每条步骤只做一件事，描述要具体到能立刻动手，并标注俯视九宫格起点 from 与终点 to。' +
+  '四，每条步骤只做一件事，并输出目标物品在照片中的归一化框 box=[x1,y1,x2,y2]（0到1000整数，左上为0,0，右下为1000,1000）、目标落点框 targetBox=[x1,y1,x2,y2]，以及九宫格方位 from/to。' +
   '五，只输出 JSON，不要解释，不要用代码块包裹。'
 
 function goalById(id) {
@@ -55,11 +61,11 @@ function goalById(id) {
 function buildUserText(goal) {
   return (
     '整理目标：' + goal.name + '（' + goal.hint + '）。\n' +
-    '桌面俯视九宫格编码：nw(左上)、n(中上/里侧)、ne(右上)、w(左中)、c(中央)、e(右中)、sw(左下)、s(中下/桌沿)、se(右下)。\n' +
-    '请给出 3 到 5 条整理步骤，原地归拢时 from 与 to 填相同编码，严格按下面格式输出 JSON：\n' +
+    '坐标规范：照片左上角为 [0,0]，右下角为 [1000,1000]，格式 [x1,y1,x2,y2]；九宫格编码：nw/n/ne/w/c/e/sw/s/se。\n' +
+    '请给出 3 到 5 条整理步骤，原地归拢时 targetBox 与 box 一致、from 与 to 相同，严格按下面格式输出 JSON：\n' +
     '{"summary":"一句话描述桌面现状",' +
     '"uncertainties":["看不清的东西"],' +
-    '"steps":[{"title":"不超过 8 个字","description":"一句话动作，不超过 30 个字","from":"c","to":"ne"}]}'
+    '"steps":[{"title":"不超过 8 个字","description":"一句话动作，不超过 30 个字","box":[380,440,600,620],"targetBox":[130,440,320,620],"from":"c","to":"w"}]}'
   )
 }
 
@@ -91,7 +97,7 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-// 结构校验：核心字段不合格就返回原因；方位字段做归一化并兼容缺省
+// 结构校验：核心字段不合格就返回原因；空间框与方位字段做归一化并兼容缺省
 export function validatePlan(parsed) {
   if (!parsed || typeof parsed !== 'object') {
     return { ok: false, error: '返回的不是对象' }
@@ -122,7 +128,9 @@ export function validatePlan(parsed) {
       title: step.title.trim(),
       description: step.description.trim(),
       from: normalizeZone(step.from),
-      to: normalizeZone(step.to)
+      to: normalizeZone(step.to),
+      box: normalizeBox(step.box),
+      targetBox: normalizeBox(step.targetBox)
     })
   }
 

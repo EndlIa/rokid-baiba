@@ -1,4 +1,4 @@
-// 桌面 3×3 九宫格空间模型与 HUD 动线计算（纯函数，不依赖 DOM 或框架）
+// 桌面空间坐标模型、线稿边缘提取与 AR 轨迹几何计算（纯函数，不依赖 DOM 或框架）
 
 export const ZONES = [
   { id: 'nw', row: 0, col: 0, label: '左上', code: 'NW' },
@@ -121,6 +121,19 @@ const DIRECTION_ARROWS = {
   '-1,-1': '↖'
 }
 
+// 透视桌面九宫格投影框（归一化 0..1），当模型只给方位词时自动映射到桌面对应区域
+const PERSPECTIVE_ZONE_BOXES = {
+  nw: { x1: 0.17, y1: 0.22, x2: 0.35, y2: 0.40 },
+  n:  { x1: 0.41, y1: 0.22, x2: 0.59, y2: 0.40 },
+  ne: { x1: 0.65, y1: 0.22, x2: 0.83, y2: 0.40 },
+  w:  { x1: 0.13, y1: 0.44, x2: 0.33, y2: 0.64 },
+  c:  { x1: 0.39, y1: 0.44, x2: 0.61, y2: 0.64 },
+  e:  { x1: 0.67, y1: 0.44, x2: 0.87, y2: 0.64 },
+  sw: { x1: 0.09, y1: 0.68, x2: 0.31, y2: 0.89 },
+  s:  { x1: 0.38, y1: 0.68, x2: 0.62, y2: 0.89 },
+  se: { x1: 0.69, y1: 0.68, x2: 0.91, y2: 0.89 }
+}
+
 export function normalizeZone(raw) {
   if (typeof raw !== 'string') return ''
   const key = raw.trim().toLowerCase().replace(/[\s_]+/g, '-')
@@ -133,6 +146,94 @@ export function normalizeZone(raw) {
 export function zoneById(id) {
   const normalized = normalizeZone(id)
   return normalized ? ZONE_MAP[normalized] : null
+}
+
+function clamp01(v) {
+  if (v < 0) return 0
+  if (v > 1) return 1
+  return v
+}
+
+// 归一化物体框：支持 [x1, y1, x2, y2]（0..1000 或 0..1）或 { x1, y1, x2, y2 }
+export function normalizeBox(raw) {
+  if (!raw) return null
+  let coords = null
+  if (Array.isArray(raw) && raw.length >= 4) {
+    coords = [Number(raw[0]), Number(raw[1]), Number(raw[2]), Number(raw[3])]
+  } else if (typeof raw === 'object') {
+    if (
+      raw.x1 !== undefined &&
+      raw.y1 !== undefined &&
+      raw.x2 !== undefined &&
+      raw.y2 !== undefined
+    ) {
+      coords = [Number(raw.x1), Number(raw.y1), Number(raw.x2), Number(raw.y2)]
+    } else if (
+      raw.x !== undefined &&
+      raw.y !== undefined &&
+      raw.w !== undefined &&
+      raw.h !== undefined
+    ) {
+      coords = [
+        Number(raw.x),
+        Number(raw.y),
+        Number(raw.x) + Number(raw.w),
+        Number(raw.y) + Number(raw.h)
+      ]
+    }
+  }
+  if (!coords) return null
+  for (let i = 0; i < 4; i++) {
+    if (!Number.isFinite(coords[i])) return null
+  }
+
+  const maxVal = Math.max(coords[0], coords[1], coords[2], coords[3])
+  const scale = maxVal > 1.5 ? 1000 : 1
+  const x1 = clamp01(coords[0] / scale)
+  const y1 = clamp01(coords[1] / scale)
+  const x2 = clamp01(coords[2] / scale)
+  const y2 = clamp01(coords[3] / scale)
+
+  if (x2 - x1 < 0.02 || y2 - y1 < 0.02) return null
+  return {
+    x1: Math.round(x1 * 1000) / 1000,
+    y1: Math.round(y1 * 1000) / 1000,
+    x2: Math.round(x2 * 1000) / 1000,
+    y2: Math.round(y2 * 1000) / 1000
+  }
+}
+
+export function zoneToBox(zoneId) {
+  const norm = normalizeZone(zoneId)
+  if (!norm || !PERSPECTIVE_ZONE_BOXES[norm]) return null
+  const b = PERSPECTIVE_ZONE_BOXES[norm]
+  return { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
+}
+
+export function boxCenter(box) {
+  if (!box) return null
+  return {
+    x: (box.x1 + box.x2) / 2,
+    y: (box.y1 + box.y2) / 2
+  }
+}
+
+export function nearestZoneForPoint(pt) {
+  if (!pt) return null
+  let best = ZONES[4]
+  let bestDist = Infinity
+  for (let i = 0; i < ZONES.length; i++) {
+    const z = ZONES[i]
+    const zb = PERSPECTIVE_ZONE_BOXES[z.id]
+    const cx = (zb.x1 + zb.x2) / 2
+    const cy = (zb.y1 + zb.y2) / 2
+    const d = (pt.x - cx) * (pt.x - cx) + (pt.y - cy) * (pt.y - cy)
+    if (d < bestDist) {
+      bestDist = d
+      best = z
+    }
+  }
+  return best
 }
 
 function signStep(delta) {
@@ -149,7 +250,84 @@ export function arrowBetween(fromZone, toZone) {
   return DIRECTION_ARROWS[sr + ',' + sc] || '→'
 }
 
-// 为当前步骤生成 3×3 战术雷达面板所需的全部数据
+// 为当前步骤解析实拍 AR 叠加层几何（物体框、目标落点框、弧形贝塞尔轨迹与方向标签）
+export function resolveStepOverlay(step) {
+  const sourceBox =
+    (step && normalizeBox(step.box)) ||
+    (step && zoneToBox(step.from)) ||
+    null
+  const targetBox =
+    (step && normalizeBox(step.targetBox)) ||
+    (step && zoneToBox(step.to)) ||
+    null
+
+  const fromZone = (step && zoneById(step.from)) || nearestZoneForPoint(boxCenter(sourceBox))
+  const toZone = (step && zoneById(step.to)) || nearestZoneForPoint(boxCenter(targetBox))
+
+  if (!sourceBox && !targetBox) {
+    return {
+      mode: 'overview',
+      badge: '空间视图',
+      vectorText: '全桌面扫描参考',
+      sourceBox: null,
+      targetBox: null,
+      startPt: null,
+      ctrlPt: null,
+      endPt: null,
+      arrow: ''
+    }
+  }
+
+  const startPt = boxCenter(sourceBox || targetBox)
+  const endPt = boxCenter(targetBox || sourceBox)
+  const dx = endPt.x - startPt.x
+  const dy = endPt.y - startPt.y
+  const dist = Math.sqrt(dx * dx + dy * dy)
+
+  const sameZone = fromZone && toZone && fromZone.id === toZone.id
+  if (!sourceBox || !targetBox || dist < 0.06 || sameZone) {
+    const focusBox = sourceBox || targetBox
+    const focusZone = fromZone || toZone
+    return {
+      mode: 'align',
+      badge: '原位归拢',
+      vectorText: (focusZone ? focusZone.label : '当前区域') + ' · 就地整理',
+      sourceBox: focusBox,
+      targetBox: null,
+      startPt: boxCenter(focusBox),
+      ctrlPt: null,
+      endPt: null,
+      arrow: '◉'
+    }
+  }
+
+  // 计算向上拱起的自然搬运弧线控制点（模拟人手拿起物品越过桌面杂物的轨迹）
+  const midX = (startPt.x + endPt.x) / 2
+  const midY = (startPt.y + endPt.y) / 2
+  const lift = Math.min(0.18, Math.max(0.06, dist * 0.28))
+  const ctrlPt = {
+    x: clamp01(midX - dy * 0.16),
+    y: clamp01(midY - lift)
+  }
+
+  const arrow = arrowBetween(fromZone, toZone) || '→'
+  const fromLabel = fromZone ? fromZone.label : '起点'
+  const toLabel = toZone ? toZone.label : '目标位'
+
+  return {
+    mode: 'move',
+    badge: '轨迹指引',
+    vectorText: fromLabel + ' ' + arrow + ' ' + toLabel,
+    sourceBox: sourceBox,
+    targetBox: targetBox,
+    startPt: startPt,
+    ctrlPt: ctrlPt,
+    endPt: endPt,
+    arrow: arrow
+  }
+}
+
+// 保留 3×3 雷达状态函数（向后兼容及纯逻辑测试）
 export function buildRadarState(step) {
   const fromZone = step ? zoneById(step.from) : null
   const toZone = step ? zoneById(step.to) : null
@@ -247,4 +425,55 @@ export function buildRadarState(step) {
     arrow: arrow,
     cells: cells
   }
+}
+
+// Sobel 边缘检测：将实拍 RGBA 图像转为 Rokid 单色绿高对比线稿像素缓冲
+export function computeSobelEdgeGreen(rgba, width, height) {
+  const total = width * height
+  const gray = new Uint8Array(total)
+  for (let i = 0, p = 0; i < total; i++, p += 4) {
+    gray[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8
+  }
+
+  const out = new Uint8ClampedArray(total * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x
+      const p = idx * 4
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+        out[p] = 0
+        out[p + 1] = 0
+        out[p + 2] = 0
+        out[p + 3] = 255
+        continue
+      }
+
+      const tl = gray[idx - width - 1]
+      const tc = gray[idx - width]
+      const tr = gray[idx - width + 1]
+      const ml = gray[idx - 1]
+      const mr = gray[idx + 1]
+      const bl = gray[idx + width - 1]
+      const bc = gray[idx + width]
+      const br = gray[idx + width + 1]
+
+      const gx = -tl - 2 * ml - bl + tr + 2 * mr + br
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br
+      const mag = (Math.abs(gx) + Math.abs(gy)) >> 2
+
+      // 低阈值去噪，保留清晰物体轮廓线稿 + 极暗底层纹理
+      const luma = gray[idx] >> 4
+      let green = luma
+      if (mag > 22) {
+        const boosted = Math.min(230, mag * 2 + 24)
+        if (boosted > green) green = boosted
+      }
+
+      out[p] = Math.round(green * 0.22)
+      out[p + 1] = green
+      out[p + 2] = Math.round(green * 0.34)
+      out[p + 3] = 255
+    }
+  }
+  return out
 }

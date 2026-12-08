@@ -51,7 +51,7 @@ export function chromeFor(state) {
 
   if (phase === PHASE.GOAL) {
     return {
-      hint: '滑动选择 · 单击确认',
+      hint: '滑动选择 · 单击或点头确认',
       primaryLabel: '就用这个',
       topRight: tag,
       showSecondary: false
@@ -60,7 +60,7 @@ export function chromeFor(state) {
 
   if (phase === PHASE.READY) {
     return {
-      hint: '单击拍照 · 双击返回',
+      hint: '单击或点头拍照 · 双击返回',
       primaryLabel: '拍照',
       topRight: tag,
       showSecondary: false
@@ -78,7 +78,7 @@ export function chromeFor(state) {
 
   if (phase === PHASE.ANALYZING) {
     return {
-      hint: '正在分析，请稍候',
+      hint: '正在提取桌面空间结构',
       primaryLabel: '请稍候',
       topRight: tag,
       showSecondary: false
@@ -89,7 +89,7 @@ export function chromeFor(state) {
     const isLast = stepIdx >= stepTotal - 1
     const progress = stepIdx + 1 + '/' + stepTotal
     return {
-      hint: isLast ? '单击完成 · 滑动回看' : '单击下一步 · 滑动回看',
+      hint: isLast ? '单击或点头完成 · 滑动回看' : '单击或点头下一步 · 滑动回看',
       primaryLabel: isLast ? '完成' : '下一步',
       topRight: tag ? tag + ' ' + progress : progress,
       showSecondary: stepIdx > 0
@@ -98,7 +98,7 @@ export function chromeFor(state) {
 
   if (phase === PHASE.DONE) {
     return {
-      hint: '单击返回',
+      hint: '单击或点头返回',
       primaryLabel: '返回',
       topRight: tag,
       showSecondary: false

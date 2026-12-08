@@ -50,6 +50,7 @@ export async function capturePhoto(cameraCtx, onStage) {
   report('编码照片')
   const mimeType = photo.mimeType || 'image/jpeg'
   return {
+    data: photo.data,
     dataUrl: 'data:' + mimeType + ';base64,' + bytesToBase64(photo.data),
     mimeType: mimeType,
     bytes: photo.data.byteLength || photo.data.length || 0
