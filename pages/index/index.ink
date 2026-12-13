@@ -113,8 +113,14 @@ export default {
     </view>
 
     <view class="body">
-      <text class="subtitle">{{subtitle}}</text>
-      <text class="description">{{description}}</text>
+      <view class="intro">
+        <text class="subtitle">{{subtitle}}</text>
+        <text class="description">{{description}}</text>
+      </view>
+      <model class="mascot" src="/assets/mascot.glb"
+        animation-name="idle" autoplay loop width="156" height="156">
+        <text class="mascot-fallback">模型暂时无法显示</text>
+      </model>
     </view>
 
     <view class="action-band">
@@ -167,9 +173,28 @@ export default {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.intro {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 0 2px;
+}
+
+.mascot {
+  flex: 0 0 156px;
+  height: 156px;
+}
+
+.mascot-fallback {
+  font-size: 10px;
+  color: rgba(64, 255, 94, 0.48);
 }
 
 .subtitle {
