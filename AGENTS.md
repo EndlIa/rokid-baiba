@@ -28,6 +28,7 @@
 - `utils/flow.js` — 纯状态逻辑：单击意图、步骤推进边界、界面文案。不碰 DOM、相机和模型，可单独测试
 - `utils/async.js` — 带超时的 `raceTimeout`
 - `utils/appInfo.js` — 应用名与文案
+- `assets/logo.png` — 智能体图标，由 `app.json` 的 `logo` 字段引用；提审时另需在 AIUI Studio 的「构建与提审」上传一份
 
 页面只负责渲染和编排，状态判断都走 `utils/flow.js`。
 
