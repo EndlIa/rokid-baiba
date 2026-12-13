@@ -8,22 +8,32 @@ export const PHASE = {
   ANALYZING: 'analyzing',
   GUIDING: 'guiding',
   DONE: 'done',
+  REVIEWING: 'reviewing',
+  REVIEW_RESULT: 'review_result',
   ERROR: 'error'
 }
 
 // 单击要做什么，由当前阶段决定
-export function intentFor(phase) {
+export function intentFor(phase, state) {
   if (phase === PHASE.GOAL) return 'confirm'
   if (phase === PHASE.READY) return 'capture'
   if (phase === PHASE.GUIDING) return 'advance'
-  if (phase === PHASE.DONE) return 'exit'
+  if (phase === PHASE.DONE) {
+    if (state && !state.isExample && state.doneIdx === 1) return 'retake'
+    return 'exit'
+  }
+  if (phase === PHASE.REVIEW_RESULT) return 'exit'
   if (phase === PHASE.ERROR) return 'retry'
   return 'wait'
 }
 
 // 拍照和分析进行中不接受新操作
 export function isBusy(phase) {
-  return phase === PHASE.CAPTURING || phase === PHASE.ANALYZING
+  return (
+    phase === PHASE.CAPTURING ||
+    phase === PHASE.ANALYZING ||
+    phase === PHASE.REVIEWING
+  )
 }
 
 // 推进到下一步；已经到最后一步返回 -1，表示该结束了
@@ -53,6 +63,7 @@ export function chromeFor(state) {
     return {
       hint: '滑动选择 · 单击或点头确认',
       primaryLabel: '就用这个',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
     }
@@ -62,6 +73,7 @@ export function chromeFor(state) {
     return {
       hint: '单击或点头拍照 · 双击返回',
       primaryLabel: '拍照',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
     }
@@ -71,6 +83,7 @@ export function chromeFor(state) {
     return {
       hint: '正在拍照，请稍候',
       primaryLabel: '请稍候',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
     }
@@ -80,6 +93,7 @@ export function chromeFor(state) {
     return {
       hint: '正在提取桌面空间结构',
       primaryLabel: '请稍候',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
     }
@@ -91,17 +105,49 @@ export function chromeFor(state) {
     return {
       hint: isLast ? '单击或点头完成 · 滑动回看' : '单击或点头下一步 · 滑动回看',
       primaryLabel: isLast ? '完成' : '下一步',
+      secondaryLabel: '上一步',
       topRight: tag ? tag + ' ' + progress : progress,
       showSecondary: stepIdx > 0
     }
   }
 
   if (phase === PHASE.DONE) {
+    if (state.isExample) {
+      return {
+        hint: '单击或点头返回',
+        primaryLabel: '返回',
+        secondaryLabel: '',
+        topRight: tag,
+        showSecondary: false
+      }
+    }
+    const isRetake = state.doneIdx === 1
     return {
-      hint: '单击或点头返回',
-      primaryLabel: '返回',
+      hint: '滑动切换 · 单击或点头确认',
+      primaryLabel: isRetake ? '再拍一张' : '结束整理',
+      secondaryLabel: isRetake ? '结束整理' : '再拍一张',
+      topRight: tag,
+      showSecondary: true
+    }
+  }
+
+  if (phase === PHASE.REVIEWING) {
+    return {
+      hint: '正在分析整理效果，请稍候',
+      primaryLabel: '请稍候',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
+    }
+  }
+
+  if (phase === PHASE.REVIEW_RESULT) {
+    return {
+      hint: '单击或点头完成 · 也可再拍',
+      primaryLabel: '完成',
+      secondaryLabel: '再拍一张',
+      topRight: tag,
+      showSecondary: true
     }
   }
 
@@ -109,10 +155,11 @@ export function chromeFor(state) {
     return {
       hint: '单击重试',
       primaryLabel: '重试',
+      secondaryLabel: '',
       topRight: tag,
       showSecondary: false
     }
   }
 
-  return { hint: '', primaryLabel: '', topRight: tag, showSecondary: false }
+  return { hint: '', primaryLabel: '', secondaryLabel: '', topRight: tag, showSecondary: false }
 }

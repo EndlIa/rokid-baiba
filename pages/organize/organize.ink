@@ -6,7 +6,7 @@
 
 <script setup>
 import wx from 'wx'
-import { GOALS, EXAMPLE_PLAN, analyzeDesk } from '../../utils/organizer.js'
+import { GOALS, EXAMPLE_PLAN, analyzeDesk, reviewDesk } from '../../utils/organizer.js'
 import { capturePhoto } from '../../utils/camera.js'
 import { resolveStepOverlay } from '../../utils/spatial.js'
 import { buildPhotoEdgeLayer, renderArScene } from '../../utils/visionCanvas.js'
@@ -38,8 +38,13 @@ export default {
     arVector: '全桌面扫描参考',
     errorStage: '',
     errorMsg: '',
+    doneIdx: 0,
+    reviewFeedback: '',
+    reviewModeNote: '',
+    reviewUncertainty: '',
     hint: '',
     primaryLabel: '',
+    secondaryLabel: '',
     topRight: '',
     showSecondary: false
   },
@@ -50,6 +55,8 @@ export default {
     this._disposed = false
     this._cameraCtx = null
     this._plan = null
+    this._beforePhoto = null
+    this._errorContext = 'analyze'
     this._lastDirTime = 0
     this._lastDelta = 0
     this._edgeLayer = null
@@ -66,6 +73,7 @@ export default {
       phase: PHASE.GOAL,
       stepIdx: 0,
       stepTotal: 0,
+      doneIdx: 0,
       isExample: isExample
     }
 
@@ -92,6 +100,7 @@ export default {
     this._disposed = true
     this._cameraCtx = null
     this._plan = null
+    this._beforePhoto = null
     this._edgeLayer = null
     this._canvasCtx = null
   },
@@ -148,17 +157,23 @@ export default {
   },
 
   _primary() {
-    const intent = intentFor(this.data.phase)
+    const intent = intentFor(this.data.phase, this._state)
     if (intent === 'confirm') {
       this._render({ phase: PHASE.READY })
     } else if (intent === 'capture') {
       this._startCapture()
     } else if (intent === 'advance') {
       this._advanceStep()
+    } else if (intent === 'retake') {
+      this._startRetakeCapture()
     } else if (intent === 'exit') {
       wx.navigateBack()
     } else if (intent === 'retry') {
-      this._render({ phase: PHASE.READY, errorStage: '', errorMsg: '' })
+      if (this._errorContext === 'review') {
+        this._render({ phase: PHASE.DONE, doneIdx: 1, errorStage: '', errorMsg: '' })
+      } else {
+        this._render({ phase: PHASE.READY, errorStage: '', errorMsg: '' })
+      }
     }
   },
 
@@ -174,6 +189,11 @@ export default {
       if (next !== this.data.goalIdx) this.setData({ goalIdx: next })
     } else if (phase === PHASE.GUIDING) {
       this._moveStep(delta)
+    } else if (phase === PHASE.DONE && !this.data.isExample) {
+      const nextDone = moveIndex(this.data.doneIdx, delta, 2)
+      if (nextDone !== this.data.doneIdx) {
+        this._render({ doneIdx: nextDone })
+      }
     }
   },
 
@@ -202,7 +222,7 @@ export default {
   _advanceStep() {
     const next = stepAfterAdvance(this.data.stepIdx, this.data.stepTotal)
     if (next < 0) {
-      this._render({ phase: PHASE.DONE })
+      this._render({ phase: PHASE.DONE, doneIdx: 0 })
       return
     }
     this._setStep(next)
@@ -226,7 +246,9 @@ export default {
     if (this._busy) return
     this._busy = true
     this._stage = '打开相机'
+    this._errorContext = 'analyze'
     this._edgeLayer = null
+    this._beforePhoto = null
     this._render({ phase: PHASE.CAPTURING, errorStage: '', errorMsg: '' })
     try {
       if (!this._cameraCtx) {
@@ -235,6 +257,7 @@ export default {
       const reportStage = (stage) => { this._stage = stage }
       const photo = await capturePhoto(this._cameraCtx, reportStage)
       if (this._disposed) return
+      this._beforePhoto = photo
 
       this._render({ phase: PHASE.ANALYZING })
 
@@ -293,6 +316,50 @@ export default {
     this._render({ phase: PHASE.ERROR, errorStage: stage, errorMsg: message })
   },
 
+  async _startRetakeCapture() {
+    if (this._busy || this.data.isExample) return
+    this._busy = true
+    this._stage = '打开相机'
+    this._errorContext = 'review'
+    this._render({ phase: PHASE.CAPTURING, errorStage: '', errorMsg: '' })
+    try {
+      if (!this._cameraCtx) {
+        this._cameraCtx = wx.media.createCameraContext()
+      }
+      const reportStage = (stage) => { this._stage = stage }
+      const afterPhoto = await capturePhoto(this._cameraCtx, reportStage)
+      if (this._disposed) return
+
+      this._render({ phase: PHASE.REVIEWING })
+
+      const review = await reviewDesk({
+        beforeDataUrl: this._beforePhoto && this._beforePhoto.dataUrl,
+        afterDataUrl: afterPhoto && afterPhoto.dataUrl,
+        goalId: GOALS[this.data.goalIdx].id,
+        planSummary: this._plan && this._plan.summary,
+        onStage: reportStage
+      })
+      if (this._disposed) return
+
+      const uncertaintyText = review.uncertainties.length > 0
+        ? '不确定项：' + review.uncertainties.join('；')
+        : ''
+
+      this._render({
+        phase: PHASE.REVIEW_RESULT,
+        reviewFeedback: review.feedback,
+        reviewModeNote: review.modeNote,
+        reviewUncertainty: uncertaintyText,
+        errorStage: '',
+        errorMsg: ''
+      })
+    } catch (error) {
+      if (!this._disposed) this._handleError(error)
+    } finally {
+      this._busy = false
+    }
+  },
+
   onTapGoal(event) {
     const dataset = event.currentTarget && event.currentTarget.dataset
     const index = dataset ? Number(dataset.idx) : 0
@@ -301,12 +368,33 @@ export default {
     this._render({ phase: PHASE.READY })
   },
 
+  onTapDoneOption(event) {
+    const dataset = event.currentTarget && event.currentTarget.dataset
+    const index = dataset ? Number(dataset.idx) : 0
+    if (index === 1) {
+      this._render({ doneIdx: 1 })
+      this._startRetakeCapture()
+    } else {
+      wx.navigateBack()
+    }
+  },
+
   onTapPrimary() {
     this._primary()
   },
 
   onTapSecondary() {
-    this._moveStep(-1)
+    if (this.data.phase === PHASE.GUIDING) {
+      this._moveStep(-1)
+    } else if (this.data.phase === PHASE.DONE && !this.data.isExample) {
+      if (this.data.doneIdx === 1) {
+        wx.navigateBack()
+      } else {
+        this._startRetakeCapture()
+      }
+    } else if (this.data.phase === PHASE.REVIEW_RESULT) {
+      this._startRetakeCapture()
+    }
   }
 }
 </script>
@@ -386,9 +474,39 @@ export default {
       </view>
     </view>
 
+    <view class="body" ink:if="{{phase === 'reviewing'}}">
+      <text class="hero">正在回看</text>
+      <text class="desc">正在结合整理目标评估桌面变化，请稍候。</text>
+    </view>
+
     <view class="body" ink:if="{{phase === 'done'}}">
       <text class="hero">整理完成了</text>
-      <text class="desc">看看桌面，现在清爽多了。单击或点头返回</text>
+      <text class="desc" ink:if="{{isExample}}">示例流程演示到这里。真实整理后可再拍一张对比变化。</text>
+      <view ink:if="{{!isExample}}">
+        <view
+          class="goal-row {{doneIdx === 0 ? 'goal-row-active' : ''}}"
+          bindtap="onTapDoneOption"
+          data-idx="0"
+        >
+          <text class="goal-name {{doneIdx === 0 ? 'goal-name-active' : ''}}">结束整理</text>
+          <text class="goal-hint">回到首页，结束本次整理</text>
+        </view>
+        <view
+          class="goal-row {{doneIdx === 1 ? 'goal-row-active' : ''}}"
+          bindtap="onTapDoneOption"
+          data-idx="1"
+        >
+          <text class="goal-name {{doneIdx === 1 ? 'goal-name-active' : ''}}">再拍一张</text>
+          <text class="goal-hint">拍下整理后的桌面，看看变化与建议</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="body" ink:if="{{phase === 'review_result'}}">
+      <text class="prompt">{{reviewModeNote}}</text>
+      <text class="hero">回看反馈</text>
+      <text class="desc">{{reviewFeedback}}</text>
+      <text class="review-note" ink:if="{{reviewUncertainty}}">{{reviewUncertainty}}</text>
     </view>
 
     <view class="body" ink:if="{{phase === 'error'}}">
@@ -400,7 +518,7 @@ export default {
 
     <view class="action-band">
       <view class="btn btn-ghost" ink:if="{{showSecondary}}" bindtap="onTapSecondary">
-        <text class="btn-label">上一步</text>
+        <text class="btn-label">{{secondaryLabel || '上一步'}}</text>
       </view>
       <view class="btn btn-primary" bindtap="onTapPrimary">
         <text class="btn-label btn-label-active">{{primaryLabel}}</text>
@@ -635,6 +753,13 @@ export default {
   font-size: 13px;
   color: rgba(64, 255, 94, 0.72);
   line-height: 19px;
+}
+
+.review-note {
+  font-size: 11px;
+  color: rgba(64, 255, 94, 0.56);
+  line-height: 16px;
+  margin-top: 6px;
 }
 
 .progress {

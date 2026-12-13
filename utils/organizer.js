@@ -41,7 +41,9 @@ export const EXAMPLE_PLAN = {
 const MAX_STEPS = 8
 const MIN_STEPS = 1
 const AVAILABILITY_TIMEOUT_MS = 8000
+const CREATE_TIMEOUT_MS = 10000
 const ANALYZE_TIMEOUT_MS = 40000
+const REVIEW_TIMEOUT_MS = 40000
 
 const SYSTEM_PROMPT =
   '你是智能眼镜 AR 桌面整理助手，只能依据用户拍下的桌面照片和整理目标给出步骤。规则：' +
@@ -220,4 +222,168 @@ export async function analyzeDesk(options) {
   }
 
   return checked.plan
+}
+
+const REVIEW_SYSTEM_PROMPT =
+  '你是智能眼镜桌面整理助手，根据整理目标和用户拍下的桌面照片给出客观、简短的回看反馈。规则：' +
+  '一，只依据照片里看得见的变化和状态判断，不把“看完了步骤”当作已经整理完成的证明，不做未经验证的精确尺寸或数量测量。' +
+  '二，如果同时提供整理前和整理后两张照片，重点对比与整理目标相关的变化；若画面模糊、反光、遮挡或两张照片角度差异过大导致无法可靠对比，必须把原因写进 uncertainties，并在 feedback 中如实说明无法确认的部分。' +
+  '三，如果只提供整理后的单张照片，只能基于当前照片和整理目标评价现状，不得声称已经对比过整理前后。' +
+  '四，只输出 JSON，不要解释，不要用代码块包裹。'
+
+function buildDualReviewUserText(goal, planSummary) {
+  return (
+    '整理目标：' + goal.name + '（' + goal.hint + '）。\n' +
+    (planSummary ? '此前整理摘要：' + planSummary + '\n' : '') +
+    '第一张图是整理前桌面，第二张图是整理后桌面。请对比两张照片给出回看反馈，严格按下面格式输出 JSON：\n' +
+    '{"feedback":"1到2句简短反馈，说明可见变化或仍需调整之处，不超过55字",' +
+    '"uncertainties":["拍摄角度差异、局部反光或遮挡等导致无法确认之处，没有则输出空数组"]}'
+  )
+}
+
+function buildSingleReviewUserText(goal) {
+  return (
+    '整理目标：' + goal.name + '（' + goal.hint + '）。\n' +
+    '当前仅提供整理后的一张照片（无整理前对照图）。请仅基于当前画面和整理目标给出简短反馈，不要声称已对比前后照片，严格按下面格式输出 JSON：\n' +
+    '{"feedback":"1到2句简短反馈，说明当前桌面状态与目标契合度，不超过55字",' +
+    '"uncertainties":["缺少整理前对照或局部看不清之处"]}'
+  )
+}
+
+export function validateReview(parsed) {
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: '回看返回的不是对象' }
+  }
+  if (!nonEmptyString(parsed.feedback)) {
+    return { ok: false, error: '缺少 feedback' }
+  }
+
+  const uncertainties = []
+  if (Array.isArray(parsed.uncertainties)) {
+    for (let i = 0; i < parsed.uncertainties.length; i++) {
+      if (nonEmptyString(parsed.uncertainties[i])) {
+        uncertainties.push(parsed.uncertainties[i].trim())
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    review: {
+      feedback: parsed.feedback.trim(),
+      uncertainties: uncertainties
+    }
+  }
+}
+
+async function requestModelWithParts(parts, stageName, report) {
+  report(stageName)
+  const session = await raceTimeout(
+    LanguageModel.create({
+      initialPrompts: [{ role: 'system', content: REVIEW_SYSTEM_PROMPT }]
+    }),
+    CREATE_TIMEOUT_MS,
+    stageName
+  )
+
+  try {
+    return await raceTimeout(
+      session.prompt([
+        {
+          role: 'user',
+          content: parts
+        }
+      ]),
+      REVIEW_TIMEOUT_MS,
+      stageName
+    )
+  } finally {
+    try {
+      session.destroy()
+    } catch (e) {}
+  }
+}
+
+// 回看对比：优先传入整理前与整理后两张照片；若双图调用失败，自动退化为仅基于整理后照片并明确标注
+export async function reviewDesk(options) {
+  const afterDataUrl = options && options.afterDataUrl
+  const beforeDataUrl = options && options.beforeDataUrl
+  if (!afterDataUrl) {
+    throw fail('准备回看', '没有可回看的照片')
+  }
+  if (typeof LanguageModel === 'undefined') {
+    throw fail('检查模型', '当前环境不支持语言模型')
+  }
+
+  const goal = goalById(options.goalId)
+  const planSummary = nonEmptyString(options.planSummary) ? options.planSummary.trim() : ''
+  const report = typeof options.onStage === 'function' ? options.onStage : function () {}
+
+  report('检查模型')
+  const availability = await raceTimeout(
+    LanguageModel.availability(),
+    AVAILABILITY_TIMEOUT_MS,
+    '检查模型'
+  )
+  if (availability !== 'available') {
+    throw fail('检查模型', '语言模型不可用')
+  }
+
+  let raw = ''
+  let comparedBeforeAfter = false
+
+  if (beforeDataUrl) {
+    try {
+      raw = await requestModelWithParts(
+        [
+          { type: 'text', text: buildDualReviewUserText(goal, planSummary) },
+          { type: 'image_url', image_url: { url: beforeDataUrl } },
+          { type: 'image_url', image_url: { url: afterDataUrl } }
+        ],
+        '对比前后照片',
+        report
+      )
+      comparedBeforeAfter = true
+    } catch (dualErr) {
+      raw = await requestModelWithParts(
+        [
+          { type: 'text', text: buildSingleReviewUserText(goal) },
+          { type: 'image_url', image_url: { url: afterDataUrl } }
+        ],
+        '单图回看分析',
+        report
+      )
+      comparedBeforeAfter = false
+    }
+  } else {
+    raw = await requestModelWithParts(
+      [
+        { type: 'text', text: buildSingleReviewUserText(goal) },
+        { type: 'image_url', image_url: { url: afterDataUrl } }
+      ],
+      '单图回看分析',
+      report
+    )
+    comparedBeforeAfter = false
+  }
+
+  report('解析回看')
+  const parsed = parsePlanText(raw)
+  if (!parsed) {
+    throw fail('解析回看', '模型返回的内容不是有效 JSON')
+  }
+
+  const checked = validateReview(parsed)
+  if (!checked.ok) {
+    throw fail('解析回看', '回看结构不对：' + checked.error)
+  }
+
+  return {
+    feedback: checked.review.feedback,
+    uncertainties: checked.review.uncertainties,
+    comparedBeforeAfter: comparedBeforeAfter,
+    modeNote: comparedBeforeAfter
+      ? '已结合整理前后两张照片对比'
+      : '仅基于当前照片与整理目标评估（未进行前后双图对比）'
+  }
 }
