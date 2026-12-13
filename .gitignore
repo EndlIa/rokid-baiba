@@ -9,6 +9,9 @@ node_modules/
 dist/
 build/
 
+# aix CLI 在本机缓存的智能体标识，让重复安装复用同一个智能体
+.aix/
+
 # Local environment files
 .env
 .env.*

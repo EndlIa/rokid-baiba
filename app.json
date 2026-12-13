@@ -1,4 +1,5 @@
 {
+  "name": "摆摆",
   "pages": [
     "pages/index/index",
     "pages/organize/organize"
