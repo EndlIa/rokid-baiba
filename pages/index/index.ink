@@ -7,6 +7,7 @@
 <script setup>
 import wx from 'wx'
 import { appInfo } from '../../utils/appInfo.js'
+import { MASCOT, mascotFrameAt, mascotOffsetAt, loadMascotAtlas, drawMascot } from '../../utils/mascot.js'
 
 const ACTIONS = [
   { key: 'organize', label: '开始整理' },
@@ -21,14 +22,19 @@ export default {
     actions: ACTIONS,
     selectedIdx: 0,
     boundaryHint: '',
-    inkVersion: ''
+    inkVersion: '',
+    mascotReady: false
   },
 
   onLoad() {
     this._armedAt = Date.now()
     this._lastDirTime = 0
     this._lastDelta = 0
-    // 临时诊断：确认运行时的 Ink 版本，三维模型需要 0.22 及以上
+    this._mascotCtx = null
+    this._mascotBitmap = null
+    this._mascotTimer = null
+    this._mascotStart = 0
+    // 临时诊断：确认运行时的 Ink 版本
     try {
       const v = typeof navigator !== 'undefined' && navigator.versions && navigator.versions.ink
       this.setData({ inkVersion: v || '未提供' })
@@ -37,9 +43,61 @@ export default {
     }
   },
 
+  onReady() {
+    this._startMascot()
+  },
+
+  onUnload() {
+    this._stopMascot()
+  },
+
+  onHide() {
+    this._stopMascot()
+  },
+
   onShow() {
     this._armedAt = Date.now()
     this.setData({ boundaryHint: '' })
+    this._startMascot()
+  },
+
+  // 图集只在第一次加载，之后复用；任何一步失败都保留文字兜底
+  async _startMascot() {
+    if (this._mascotTimer) return
+    if (typeof wx.createCanvasContext !== 'function') return
+    if (!this._mascotCtx) {
+      try {
+        this._mascotCtx = wx.createCanvasContext('mascotCanvas')
+      } catch (error) {
+        this._mascotCtx = null
+      }
+    }
+    if (!this._mascotCtx) return
+
+    if (!this._mascotBitmap) {
+      this._mascotBitmap = await loadMascotAtlas()
+      if (!this._mascotBitmap) return
+      this.setData({ mascotReady: true })
+    }
+
+    this._mascotStart = Date.now()
+    this._mascotTimer = setInterval(() => {
+      const elapsed = Date.now() - this._mascotStart
+      drawMascot(
+        this._mascotCtx,
+        this._mascotBitmap,
+        mascotFrameAt(elapsed),
+        MASCOT.size,
+        mascotOffsetAt(elapsed)
+      )
+    }, MASCOT.frameMs)
+  },
+
+  _stopMascot() {
+    if (this._mascotTimer) {
+      clearInterval(this._mascotTimer)
+      this._mascotTimer = null
+    }
   },
 
   onKeyDown(event) {
@@ -125,10 +183,10 @@ export default {
         <text class="subtitle">{{subtitle}}</text>
         <text class="description">{{description}}</text>
       </view>
-      <model class="mascot" src="/assets/mascot.glb"
-        animation-name="idle" autoplay loop width="156" height="156">
-        <text class="mascot-fallback">模型暂时无法显示</text>
-      </model>
+      <view class="mascot-box">
+        <canvas id="mascotCanvas" class="mascot-canvas" width="156" height="156"></canvas>
+        <text class="mascot-fallback" ink:if="{{!mascotReady}}">吉祥物加载中</text>
+      </view>
     </view>
 
     <view class="action-band">
@@ -196,12 +254,24 @@ export default {
   justify-content: center;
 }
 
-.mascot {
+.mascot-box {
   flex: 0 0 156px;
+  width: 156px;
+  height: 156px;
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.mascot-canvas {
+  width: 156px;
   height: 156px;
 }
 
 .mascot-fallback {
+  position: absolute;
   font-size: 10px;
   color: rgba(64, 255, 94, 0.48);
 }

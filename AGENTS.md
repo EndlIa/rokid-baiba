@@ -8,8 +8,8 @@
 
 ## 能力边界
 
-- ✅ 已实现：目标选择、主动拍照（带单色绿四角取景 HUD）、视觉模型分析（`LanguageModel` 多模态）、物体与目标落点归一化框（`box` / `targetBox`）与九宫格方位（`from` / `to`）生成与校验、实拍单色绿线稿与空间轨迹叠加 Canvas HUD、点头确认（`enableWorldAwareness` + `onHeadGesture`）、逐步引导、完成后的可选再拍一张与前后对比/单图降级回看反馈、失败重试、独立的示例流程
-- ⏳ 待接入：语音播报与语音指令、物品位置记忆、断舍离与人体工学建议、房间布局
+- ✅ 已实现：首页吉祥物动画（离线烘焙图集 + Canvas 逐帧播放）、目标选择、主动拍照（带单色绿四角取景 HUD）、视觉模型分析（`LanguageModel` 多模态）、物体与目标落点归一化框（`box` / `targetBox`）与九宫格方位（`from` / `to`）生成与校验、实拍单色绿线稿与空间轨迹叠加 Canvas HUD、点头确认（`enableWorldAwareness` + `onHeadGesture`）、逐步引导、完成后的可选再拍一张与前后对比/单图降级回看反馈、失败重试、独立的示例流程
+- ⏳ 待接入：语音播报与语音指令、物品位置记忆、断舍离与人体工学建议、房间布局、实时三维（等 AIUI 0.22 的 `<model>` 与空间模式铺到真机）
 - ❌ 不承诺：实时视频流持续追踪。相机拍摄范围与眼镜显示范围不同，分析存在延迟，叠加线稿与轨迹框基于当次拍摄静态帧锚定
 
 ## 页面结构
@@ -28,7 +28,9 @@
 - `utils/flow.js` — 纯状态逻辑：单击意图、步骤推进边界、界面文案。不碰 DOM、相机和模型，可单独测试
 - `utils/async.js` — 带超时的 `raceTimeout`
 - `utils/appInfo.js` — 应用名与文案
+- `utils/mascot.js` — 首页吉祥物的图集播放器：按经过时间取帧，并叠加程序化浮动
 - `assets/logo.png` — 智能体图标，由 `app.json` 的 `logo` 字段引用；提审时另需在 AIUI Studio 的「构建与提审」上传一份
+- `assets/mascot-atlas.png` — 离线烘焙的吉祥物动画图集（10 列 × 10 行，每格 128 像素，共 93 帧）
 
 页面只负责渲染和编排，状态判断都走 `utils/flow.js`。
 
@@ -56,3 +58,4 @@
 - `node tools/test-organizer.mjs` — 模型输出的解析与校验（含回看结果校验）
 - `node tools/test-flow.mjs` — 状态推进与界面文案（含结束页选项与回看阶段）
 - `node tools/test-spatial.mjs` — 归一化框、九宫格方位、轨迹与边缘线稿计算
+- `node tools/test-mascot.mjs` — 吉祥物图集的取帧与浮动位移
