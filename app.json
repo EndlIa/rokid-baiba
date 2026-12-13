@@ -1,6 +1,7 @@
 {
   "name": "摆摆",
   "logo": "assets/logo.png",
+  "engine": ">=0.22.0",
   "pages": [
     "pages/index/index",
     "pages/organize/organize"

@@ -20,13 +20,21 @@ export default {
     description: appInfo.description,
     actions: ACTIONS,
     selectedIdx: 0,
-    boundaryHint: ''
+    boundaryHint: '',
+    inkVersion: ''
   },
 
   onLoad() {
     this._armedAt = Date.now()
     this._lastDirTime = 0
     this._lastDelta = 0
+    // 临时诊断：确认运行时的 Ink 版本，三维模型需要 0.22 及以上
+    try {
+      const v = typeof navigator !== 'undefined' && navigator.versions && navigator.versions.ink
+      this.setData({ inkVersion: v || '未提供' })
+    } catch (error) {
+      this.setData({ inkVersion: '读取失败' })
+    }
   },
 
   onShow() {
@@ -140,6 +148,7 @@ export default {
 
     <view class="hint-bar">
       <text class="hint-text">{{boundaryHint || '滑动切换 · 单击确认 · 双击返回'}}</text>
+      <text class="hint-text">Ink {{inkVersion}}</text>
     </view>
   </view>
 </page>
