@@ -46,7 +46,10 @@ export default {
     primaryLabel: '',
     secondaryLabel: '',
     topRight: '',
-    showSecondary: false
+    showSecondary: false,
+    motionFrame: 0,
+    edgeReady: false,
+    canvasUnavailable: false
   },
 
   onLoad(query) {
@@ -61,6 +64,9 @@ export default {
     this._lastDelta = 0
     this._edgeLayer = null
     this._canvasCtx = null
+    this._photoVersion = 0
+    this._motionTimer = null
+    this._visible = true
 
     if (typeof this.enableWorldAwareness === 'function') {
       try {
@@ -94,10 +100,19 @@ export default {
 
   onShow() {
     this._armedAt = Date.now()
+    this._visible = true
+    this._syncMotion()
+  },
+
+  onHide() {
+    this._visible = false
+    this._stopMotion()
   },
 
   onUnload() {
     this._disposed = true
+    this._photoVersion++
+    this._stopMotion()
     this._cameraCtx = null
     this._plan = null
     this._beforePhoto = null
@@ -147,13 +162,40 @@ export default {
     }
   },
 
-  _render(patch) {
+  // 仅作为等待提示，不表示识别进度或实时追踪。
+  _syncMotion() {
+    if (!this._state) return
+    const phase = this._state.phase
+    const active = phase === PHASE.READY || phase === PHASE.CAPTURING ||
+      phase === PHASE.ANALYZING || phase === PHASE.REVIEWING
+    if (!this._visible || this._disposed || !active) {
+      this._stopMotion()
+      return
+    }
+    if (this._motionTimer) return
+    this._motionTimer = setInterval(() => {
+      if (!this._visible || this._disposed) return
+      this.setData({ motionFrame: (this.data.motionFrame + 1) % 4 })
+    }, 450)
+  },
+
+  _stopMotion() {
+    if (this._motionTimer) {
+      clearInterval(this._motionTimer)
+      this._motionTimer = null
+    }
+  },
+
+  _render(patch, callback) {
+    const oldPhase = this._state.phase
     this._state = Object.assign({}, this._state, patch || {})
+    if (oldPhase === PHASE.GUIDING && this._state.phase !== PHASE.GUIDING) this._canvasCtx = null
     const chrome = chromeFor(this._state)
     const data = Object.assign({}, patch || {}, chrome)
     data.phase = this._state.phase
     data.isExample = this._state.isExample
-    this.setData(data)
+    this.setData(data, callback)
+    this._syncMotion()
   },
 
   _primary() {
@@ -230,7 +272,11 @@ export default {
 
   _redrawArCanvas(stepToDraw) {
     this._initCanvas()
-    if (!this._canvasCtx) return
+    if (!this._canvasCtx) {
+      if (this.data.phase === PHASE.GUIDING && !this.data.canvasUnavailable) this.setData({ canvasUnavailable: true })
+      return
+    }
+    if (this.data.canvasUnavailable) this.setData({ canvasUnavailable: false })
     const curStep = stepToDraw || (this._plan && this._plan.steps[this.data.stepIdx])
     try {
       renderArScene(this._canvasCtx, CANVAS_W, CANVAS_H, {
@@ -249,6 +295,7 @@ export default {
     this._errorContext = 'analyze'
     this._edgeLayer = null
     this._beforePhoto = null
+    this._photoVersion++
     this._render({ phase: PHASE.CAPTURING, errorStage: '', errorMsg: '' })
     try {
       if (!this._cameraCtx) {
@@ -260,20 +307,6 @@ export default {
       this._beforePhoto = photo
 
       this._render({ phase: PHASE.ANALYZING })
-
-      // 尝试在后台异步从实拍照片生成单色绿线稿边缘层（不阻塞主分析流程）
-      this._initCanvas()
-      if (this._canvasCtx && photo && photo.data) {
-        try {
-          buildPhotoEdgeLayer(this._canvasCtx, photo, CANVAS_W, CANVAS_H).then((layer) => {
-            if (this._disposed) return
-            this._edgeLayer = layer
-            if (this.data.phase === PHASE.GUIDING) {
-              this._redrawArCanvas()
-            }
-          }).catch(() => {})
-        } catch (e) {}
-      }
 
       const plan = await analyzeDesk({
         dataUrl: photo.dataUrl,
@@ -304,9 +337,24 @@ export default {
       arBadge: overlay.badge,
       arVector: overlay.vectorText,
       errorStage: '',
-      errorMsg: ''
+      errorMsg: '',
+      edgeReady: false,
+      canvasUnavailable: false
+    }, () => {
+      if (this._disposed || this._state.phase !== PHASE.GUIDING) return
+      this._initCanvas()
+      this._redrawArCanvas()
+      const canvas = this._canvasCtx
+      const version = this._photoVersion
+      const photo = this._beforePhoto
+      if (!canvas || !photo || !photo.data) return
+      buildPhotoEdgeLayer(canvas, photo, CANVAS_W, CANVAS_H).then((layer) => {
+        if (this._disposed || version !== this._photoVersion || this._state.phase !== PHASE.GUIDING || canvas !== this._canvasCtx) return
+        this._edgeLayer = layer
+        this.setData({ edgeReady: !!layer })
+        this._redrawArCanvas()
+      }).catch(() => {})
     })
-    this._redrawArCanvas(step)
   },
 
   _handleError(error) {
@@ -435,7 +483,7 @@ export default {
           </view>
           <view class="vf-center-row">
             <view class="vf-line-h"></view>
-            <text class="vf-cross">+</text>
+            <text class="vf-cross {{motionFrame === 0 || motionFrame === 1 ? 'vf-cross-bright' : ''}}">+</text>
             <view class="vf-line-h"></view>
           </view>
           <view class="vf-edge-row">
@@ -450,11 +498,24 @@ export default {
     <view class="body" ink:if="{{phase === 'capturing'}}">
       <text class="hero">正在拍照</text>
       <text class="desc">保持不动，很快就好</text>
+      <view class="motion-dots">
+        <view class="motion-dot {{motionFrame === 0 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 1 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 2 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 3 ? 'motion-dot-active' : ''}}"></view>
+      </view>
     </view>
 
     <view class="body" ink:if="{{phase === 'analyzing'}}">
       <text class="hero">正在分析桌面空间</text>
-      <text class="desc">正在提取实拍轮廓与规划搬运动线...</text>
+      <text class="desc">基于这次拍摄的照片规划整理步骤，请稍候。</text>
+      <view class="motion-dots">
+        <view class="motion-dot {{motionFrame === 0 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 1 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 2 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 3 ? 'motion-dot-active' : ''}}"></view>
+      </view>
+      <text class="motion-note">等待提示 · 不代表实际进度</text>
     </view>
 
     <view class="body-split" ink:if="{{phase === 'guiding'}}">
@@ -467,7 +528,7 @@ export default {
         <view class="ar-canvas-panel">
           <canvas id="arCanvas" class="ar-canvas" width="200" height="150"></canvas>
           <view class="ar-meta-bar">
-            <text class="ar-meta-badge">{{arBadge}}</text>
+            <text class="ar-meta-badge">{{canvasUnavailable ? '图示不可用' : edgeReady ? '照片线稿' : '示意底图'}}</text>
             <text class="ar-meta-vector">{{arVector}}</text>
           </view>
         </view>
@@ -477,10 +538,17 @@ export default {
     <view class="body" ink:if="{{phase === 'reviewing'}}">
       <text class="hero">正在回看</text>
       <text class="desc">正在结合整理目标评估桌面变化，请稍候。</text>
+      <view class="motion-dots">
+        <view class="motion-dot {{motionFrame === 0 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 1 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 2 ? 'motion-dot-active' : ''}}"></view>
+        <view class="motion-dot {{motionFrame === 3 ? 'motion-dot-active' : ''}}"></view>
+      </view>
+      <text class="motion-note">等待提示 · 不代表实际进度</text>
     </view>
 
     <view class="body" ink:if="{{phase === 'done'}}">
-      <text class="hero">整理完成了</text>
+      <text class="hero">步骤已看完</text>
       <text class="desc" ink:if="{{isExample}}">示例流程演示到这里。真实整理后可再拍一张对比变化。</text>
       <view ink:if="{{!isExample}}">
         <view
@@ -684,8 +752,36 @@ export default {
 .vf-cross {
   font-size: 16px;
   font-weight: 500;
-  color: #40ff5e;
+  color: rgba(64, 255, 94, 0.48);
   margin: 0 10px;
+}
+
+.vf-cross-bright {
+  color: #40ff5e;
+}
+
+.motion-dots {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.motion-dot {
+  width: 12px;
+  height: 3px;
+  background-color: rgba(64, 255, 94, 0.24);
+}
+
+.motion-dot-active {
+  background-color: #40ff5e;
+}
+
+.motion-note {
+  font-size: 10px;
+  color: rgba(64, 255, 94, 0.48);
+  margin-top: 8px;
 }
 
 .ar-canvas-panel {

@@ -10,8 +10,12 @@ import { appInfo } from '../../utils/appInfo.js'
 import { MASCOT, mascotFrameAt, mascotOffsetAt, loadMascotAtlas, drawMascot } from '../../utils/mascot.js'
 
 const ACTIONS = [
-  { key: 'organize', label: '开始整理' },
-  { key: 'example', label: '查看示例' }
+  { key: 'organize', label: '整理空间', detail: '看见桌面 · 一步步整理', url: '/pages/organize/organize' },
+  { key: 'ergonomics', label: '舒适办公', detail: '桌面体检 · 找到舒适摆法', url: '/pages/ergonomics/ergonomics' },
+  { key: 'declutter', label: '断舍离', detail: '逐件整理 · 决定物品去向', url: '/pages/declutter/declutter' },
+  { key: 'memory', label: '物品记忆', detail: '记录位置 · 随时找回', url: '/pages/memory/memory' },
+  { key: 'room', label: '房间布局', detail: '规划空间 · 探索布局', url: '/pages/room/room' },
+  { key: 'example', label: '查看示例', detail: '不拍照 · 体验整理流程', url: '/pages/organize/organize?mode=example' }
 ]
 
 export default {
@@ -22,8 +26,11 @@ export default {
     actions: ACTIONS,
     selectedIdx: 0,
     boundaryHint: '',
-    inkVersion: '',
-    mascotReady: false
+    activeLabel: ACTIONS[0].label,
+    activeDetail: ACTIONS[0].detail,
+    position: '01 / 06',
+    mascotReady: false,
+    cardMotion: false
   },
 
   onLoad() {
@@ -34,13 +41,11 @@ export default {
     this._mascotBitmap = null
     this._mascotTimer = null
     this._mascotStart = 0
-    // 临时诊断：确认运行时的 Ink 版本
-    try {
-      const v = typeof navigator !== 'undefined' && navigator.versions && navigator.versions.ink
-      this.setData({ inkVersion: v || '未提供' })
-    } catch (error) {
-      this.setData({ inkVersion: '读取失败' })
-    }
+    this._mascotVisible = true
+    this._mascotLoading = false
+    this._mascotGeneration = 0
+    this._navigating = false
+    this._disposed = false
   },
 
   onReady() {
@@ -48,7 +53,11 @@ export default {
   },
 
   onUnload() {
+    this._disposed = true
     this._stopMascot()
+    if (this._mascotBitmap && typeof this._mascotBitmap.close === 'function') this._mascotBitmap.close()
+    this._mascotBitmap = null
+    this._mascotCtx = null
   },
 
   onHide() {
@@ -56,6 +65,8 @@ export default {
   },
 
   onShow() {
+    this._mascotVisible = true
+    this._navigating = false
     this._armedAt = Date.now()
     this.setData({ boundaryHint: '' })
     this._startMascot()
@@ -63,7 +74,7 @@ export default {
 
   // 图集只在第一次加载，之后复用；任何一步失败都保留文字兜底
   async _startMascot() {
-    if (this._mascotTimer) return
+    if (!this._mascotVisible || this._mascotTimer || this._mascotLoading) return
     if (typeof wx.createCanvasContext !== 'function') return
     if (!this._mascotCtx) {
       try {
@@ -75,11 +86,24 @@ export default {
     if (!this._mascotCtx) return
 
     if (!this._mascotBitmap) {
-      this._mascotBitmap = await loadMascotAtlas()
-      if (!this._mascotBitmap) return
+      this._mascotLoading = true
+      const generation = this._mascotGeneration
+      const bitmap = await loadMascotAtlas()
+      this._mascotLoading = false
+      if (!bitmap) return
+      if (this._disposed) {
+        if (typeof bitmap.close === 'function') bitmap.close()
+        return
+      }
+      this._mascotBitmap = bitmap
+      if (!this._mascotVisible || generation !== this._mascotGeneration) {
+        if (this._mascotVisible) this._startMascot()
+        return
+      }
       this.setData({ mascotReady: true })
     }
-
+    if (!this._mascotVisible || this._mascotTimer) return
+    this.setData({ mascotReady: true })
     this._mascotStart = Date.now()
     this._mascotTimer = setInterval(() => {
       const elapsed = Date.now() - this._mascotStart
@@ -94,6 +118,8 @@ export default {
   },
 
   _stopMascot() {
+    this._mascotVisible = false
+    this._mascotGeneration++
     if (this._mascotTimer) {
       clearInterval(this._mascotTimer)
       this._mascotTimer = null
@@ -128,9 +154,9 @@ export default {
     }
   },
 
-  _moveSelection(delta) {
+  _moveSelection(delta, fromTap) {
     const stamp = Date.now()
-    if (this._lastDirTime && stamp - this._lastDirTime < 1000 && this._lastDelta === delta) return
+    if (!fromTap && this._lastDirTime && stamp - this._lastDirTime < 350 && this._lastDelta === delta) return
     this._lastDirTime = stamp
     this._lastDelta = delta
 
@@ -139,35 +165,36 @@ export default {
       this.setData({ boundaryHint: delta < 0 ? '已经是第一个了' : '已经是最后一个了' })
       return
     }
-    this.setData({ selectedIdx: next, boundaryHint: '' })
+    this._select(next)
+  },
+
+  _select(index) {
+    const action = ACTIONS[index]
+    if (!action) return
+    this.setData({ selectedIdx: index, activeLabel: action.label, activeDetail: action.detail,
+      position: '0' + (index + 1) + ' / 0' + ACTIONS.length, boundaryHint: '', cardMotion: !this.data.cardMotion })
   },
 
   _activate() {
     const action = ACTIONS[this.data.selectedIdx]
-    if (!action) return
-    if (action.key === 'organize') {
-      this.onStartOrganize()
-    } else if (action.key === 'example') {
-      this.onShowExample()
-    }
+    if (!action || this._navigating) return
+    this._navigating = true
+    wx.navigateTo({ url: action.url, fail: () => {
+      this._navigating = false
+      this.setData({ boundaryHint: '页面打开失败，请重试' })
+    } })
   },
 
-  onStartOrganize() {
-    wx.navigateTo({ url: '/pages/organize/organize' })
+  onTapPrevious() {
+    this._moveSelection(-1, true)
   },
 
-  onShowExample() {
-    wx.navigateTo({ url: '/pages/organize/organize?mode=example' })
+  onTapNext() {
+    this._moveSelection(1, true)
   },
 
-  onTapOrganize() {
-    this.setData({ selectedIdx: 0 })
-    this.onStartOrganize()
-  },
-
-  onTapExample() {
-    this.setData({ selectedIdx: 1 })
-    this.onShowExample()
+  onTapActivate() {
+    this._activate()
   }
 }
 </script>
@@ -180,8 +207,11 @@ export default {
 
     <view class="body">
       <view class="intro">
+        <text class="eyebrow">YOUR SPACE COMPANION</text>
         <text class="subtitle">{{subtitle}}</text>
         <text class="description">{{description}}</text>
+        <view class="intro-line"></view>
+        <text class="position">{{position}}　/　选择功能</text>
       </view>
       <view class="mascot-box">
         <canvas id="mascotCanvas" class="mascot-canvas" width="156" height="156"></canvas>
@@ -190,23 +220,20 @@ export default {
     </view>
 
     <view class="action-band">
-      <view class="btn-wrap" bindtap="onTapOrganize">
-        <view class="btn-marker">
-          <text class="marker-text" ink:if="{{selectedIdx === 0}}">●</text>
+      <view class="arrow" bindtap="onTapPrevious"><text class="arrow-text">‹</text></view>
+      <view class="feature-card {{cardMotion ? 'card-in-a' : 'card-in-b'}}" bindtap="onTapActivate">
+        <view class="feature-accent"></view>
+        <view class="feature-copy">
+          <text class="feature-title">{{activeLabel}}</text>
+          <text class="feature-detail">{{activeDetail}}</text>
         </view>
-        <text class="btn-label {{selectedIdx === 0 ? 'btn-label-active' : ''}}">开始整理</text>
+        <text class="feature-go">进入  ›</text>
       </view>
-      <view class="btn-wrap" bindtap="onTapExample">
-        <view class="btn-marker">
-          <text class="marker-text" ink:if="{{selectedIdx === 1}}">●</text>
-        </view>
-        <text class="btn-label {{selectedIdx === 1 ? 'btn-label-active' : ''}}">查看示例</text>
-      </view>
+      <view class="arrow" bindtap="onTapNext"><text class="arrow-text">›</text></view>
     </view>
 
     <view class="hint-bar">
       <text class="hint-text">{{boundaryHint || '滑动切换 · 单击确认 · 双击返回'}}</text>
-      <text class="hint-text">Ink {{inkVersion}}</text>
     </view>
   </view>
 </page>
@@ -291,14 +318,29 @@ export default {
   line-height: 17px;
 }
 
+.eyebrow { font-size: 9px; color: rgba(64,255,94,0.48); margin-bottom: 8px; }
+.intro-line { width: 98px; height: 1px; background-color: rgba(64,255,94,0.48); margin: 12px 0 8px; }
+.position { font-size: 10px; color: rgba(64,255,94,0.6); }
 .action-band {
-  flex: 0 0 48px;
+  flex: 0 0 60px;
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: 0 2px;
 }
+.arrow { width: 28px; height: 48px; display: flex; align-items: center; justify-content: center; border: 1px solid rgba(64,255,94,0.35); }
+.arrow-text { font-size: 26px; color: #40ff5e; }
+.feature-card { flex: 1 1 0; height: 54px; display: flex; flex-direction: row; align-items: center; border: 1px solid #40ff5e; background-color: rgba(64,255,94,0.09); }
+.feature-accent { width: 4px; height: 38px; background-color: #40ff5e; margin: 0 12px 0 6px; }
+.feature-copy { flex: 1 1 0; display: flex; flex-direction: column; }
+.feature-title { font-size: 16px; color: #40ff5e; font-weight: 500; }
+.feature-detail { font-size: 10px; color: rgba(64,255,94,0.62); }
+.feature-go { font-size: 11px; color: #40ff5e; margin-right: 10px; }
+.card-in-a { animation: card-enter-a 280ms ease-out; }
+.card-in-b { animation: card-enter-b 280ms ease-out; }
+@keyframes card-enter-a { from { opacity: 0.45; transform: translate(12px, 0); } to { opacity: 1; transform: translate(0, 0); } }
+@keyframes card-enter-b { from { opacity: 0.45; transform: translate(-12px, 0); } to { opacity: 1; transform: translate(0, 0); } }
 
 .btn-wrap {
   flex: 1 1 0;

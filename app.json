@@ -4,9 +4,14 @@
   "engine": ">=0.19.0",
   "pages": [
     "pages/index/index",
-    "pages/organize/organize"
+    "pages/organize/organize",
+    "pages/ergonomics/ergonomics",
+    "pages/declutter/declutter",
+    "pages/memory/memory",
+    "pages/room/room"
   ],
   "permissions": [
-    "CAMERA"
+    "CAMERA",
+    "RECORD_AUDIO"
   ]
 }

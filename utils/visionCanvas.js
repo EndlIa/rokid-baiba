@@ -24,6 +24,7 @@ export async function buildPhotoEdgeLayer(ctx, photo, width, height) {
 
     ctx.clearRect(0, 0, width, height)
     ctx.drawImage(bitmap, 0, 0, width, height)
+    if (typeof ctx.flush === 'function') ctx.flush()
     const srcImg = ctx.getImageData(0, 0, width, height)
     const edgePixels = computeSobelEdgeGreen(srcImg.data, width, height)
     const outImg = ctx.createImageData(width, height)
@@ -84,14 +85,6 @@ function drawDeskWireframe(ctx, w, h) {
     ctx.stroke()
   }
 
-  // 示意桌面物体线稿轮廓：中央书本/纸张堆 + 右侧水杯
-  ctx.strokeStyle = 'rgba(64, 255, 94, 0.24)'
-  ctx.strokeRect(Math.round(w * 0.38), Math.round(h * 0.44), Math.round(w * 0.22), Math.round(h * 0.18))
-  ctx.strokeRect(Math.round(w * 0.40), Math.round(h * 0.46), Math.round(w * 0.18), Math.round(h * 0.14))
-
-  ctx.beginPath()
-  ctx.arc(Math.round(w * 0.77), Math.round(h * 0.54), Math.round(w * 0.055), 0, Math.PI * 2)
-  ctx.stroke()
   ctx.restore()
 }
 
@@ -273,7 +266,7 @@ export function renderArScene(ctx, width, height, options) {
 
   ctx.font = '9px monospace'
   ctx.fillStyle = 'rgba(64, 255, 94, 0.68)'
-  ctx.fillText(opts.edgeLayer ? 'LIVE EDGE · AR' : 'SIM WIREFRAME · AR', 6, 11)
+  ctx.fillText(opts.edgeLayer ? 'PHOTO EDGE' : 'SCHEMATIC', 6, 11)
   ctx.restore()
 
   if (overlay.mode === 'move') {
