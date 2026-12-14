@@ -40,6 +40,8 @@ export const EXAMPLE_PLAN = {
 
 const MAX_STEPS = 8
 const MIN_STEPS = 1
+const MAX_TITLE_LENGTH = 8
+const MAX_DESCRIPTION_LENGTH = 30
 const AVAILABILITY_TIMEOUT_MS = 8000
 const CREATE_TIMEOUT_MS = 10000
 const ANALYZE_TIMEOUT_MS = 40000
@@ -75,6 +77,39 @@ function fail(stage, message) {
   const error = new Error(message)
   error.stage = stage
   return error
+}
+
+// 将同步异常和异步拒绝都标注到实际调用阶段。
+async function callWithStage(call, timeout, stage) {
+  try {
+    return await raceTimeout(Promise.resolve().then(call), timeout, stage)
+  } catch (error) {
+    if (error && error.stage) throw error
+    throw fail(stage, error && error.message ? error.message : String(error))
+  }
+}
+
+function createSession(prompt, timeout, stage) {
+  return new Promise(function (resolve, reject) {
+    let timedOut = false
+    const timer = setTimeout(function () {
+      timedOut = true
+      reject(fail(stage, stage + '超时'))
+    }, timeout)
+    Promise.resolve().then(function () {
+      return LanguageModel.create({ initialPrompts: [{ role: 'system', content: prompt }] })
+    }).then(function (session) {
+      if (timedOut) {
+        try { session.destroy() } catch (e) {}
+        return
+      }
+      clearTimeout(timer)
+      resolve(session)
+    }, function (error) {
+      clearTimeout(timer)
+      if (!timedOut) reject(error && error.stage ? error : fail(stage, error && error.message ? error.message : String(error)))
+    })
+  })
 }
 
 // 从模型输出里找出 JSON，容忍前后的多余文字和代码块围栏
@@ -126,6 +161,12 @@ export function validatePlan(parsed) {
     if (!nonEmptyString(step.description)) {
       return { ok: false, error: '第 ' + (i + 1) + ' 条缺少 description' }
     }
+    if (Array.from(step.title.trim()).length > MAX_TITLE_LENGTH) {
+      return { ok: false, error: '第 ' + (i + 1) + ' 条 title 超过 ' + MAX_TITLE_LENGTH + ' 个字' }
+    }
+    if (Array.from(step.description.trim()).length > MAX_DESCRIPTION_LENGTH) {
+      return { ok: false, error: '第 ' + (i + 1) + ' 条 description 超过 ' + MAX_DESCRIPTION_LENGTH + ' 个字' }
+    }
     steps.push({
       title: step.title.trim(),
       description: step.description.trim(),
@@ -170,8 +211,8 @@ export async function analyzeDesk(options) {
   const report = typeof options.onStage === 'function' ? options.onStage : function () {}
 
   report('检查模型')
-  const availability = await raceTimeout(
-    LanguageModel.availability(),
+  const availability = await callWithStage(
+    function () { return LanguageModel.availability() },
     AVAILABILITY_TIMEOUT_MS,
     '检查模型'
   )
@@ -180,19 +221,13 @@ export async function analyzeDesk(options) {
   }
 
   report('初始化模型')
-  const session = await raceTimeout(
-    LanguageModel.create({
-      initialPrompts: [{ role: 'system', content: SYSTEM_PROMPT }]
-    }),
-    ANALYZE_TIMEOUT_MS,
-    '初始化模型'
-  )
+  const session = await createSession(SYSTEM_PROMPT, CREATE_TIMEOUT_MS, '初始化模型')
 
   let raw = ''
   try {
     report('分析照片')
-    raw = await raceTimeout(
-      session.prompt([
+    raw = await callWithStage(
+      function () { return session.prompt([
         {
           role: 'user',
           content: [
@@ -200,7 +235,7 @@ export async function analyzeDesk(options) {
             { type: 'image_url', image_url: { url: dataUrl } }
           ]
         }
-      ]),
+      ]) },
       ANALYZE_TIMEOUT_MS,
       '分析照片'
     )
@@ -278,22 +313,16 @@ export function validateReview(parsed) {
 
 async function requestModelWithParts(parts, stageName, report) {
   report(stageName)
-  const session = await raceTimeout(
-    LanguageModel.create({
-      initialPrompts: [{ role: 'system', content: REVIEW_SYSTEM_PROMPT }]
-    }),
-    CREATE_TIMEOUT_MS,
-    stageName
-  )
+  const session = await createSession(REVIEW_SYSTEM_PROMPT, CREATE_TIMEOUT_MS, stageName)
 
   try {
-    return await raceTimeout(
-      session.prompt([
+    return await callWithStage(
+      function () { return session.prompt([
         {
           role: 'user',
           content: parts
         }
-      ]),
+      ]) },
       REVIEW_TIMEOUT_MS,
       stageName
     )
@@ -320,8 +349,8 @@ export async function reviewDesk(options) {
   const report = typeof options.onStage === 'function' ? options.onStage : function () {}
 
   report('检查模型')
-  const availability = await raceTimeout(
-    LanguageModel.availability(),
+  const availability = await callWithStage(
+    function () { return LanguageModel.availability() },
     AVAILABILITY_TIMEOUT_MS,
     '检查模型'
   )

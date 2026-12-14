@@ -252,14 +252,13 @@ export function arrowBetween(fromZone, toZone) {
 
 // 为当前步骤解析实拍 AR 叠加层几何（物体框、目标落点框、弧形贝塞尔轨迹与方向标签）
 export function resolveStepOverlay(step) {
-  const sourceBox =
-    (step && normalizeBox(step.box)) ||
-    (step && zoneToBox(step.from)) ||
-    null
-  const targetBox =
-    (step && normalizeBox(step.targetBox)) ||
-    (step && zoneToBox(step.to)) ||
-    null
+  const actualSourceBox = step && normalizeBox(step.box)
+  const actualTargetBox = step && normalizeBox(step.targetBox)
+  const sourceBox = actualSourceBox || (step && zoneToBox(step.from)) || null
+  const targetBox = actualTargetBox || (step && zoneToBox(step.to)) || null
+  // 输入端点的来源；align 模式下 targetBox 会被隐藏，仍保留来源供页面说明。
+  const sourceOrigin = actualSourceBox ? 'box' : sourceBox ? 'zone' : 'none'
+  const targetOrigin = actualTargetBox ? 'box' : targetBox ? 'zone' : 'none'
 
   const fromZone = (step && zoneById(step.from)) || nearestZoneForPoint(boxCenter(sourceBox))
   const toZone = (step && zoneById(step.to)) || nearestZoneForPoint(boxCenter(targetBox))
@@ -267,6 +266,8 @@ export function resolveStepOverlay(step) {
   if (!sourceBox && !targetBox) {
     return {
       mode: 'overview',
+      sourceOrigin: sourceOrigin,
+      targetOrigin: targetOrigin,
       badge: '空间视图',
       vectorText: '全桌面扫描参考',
       sourceBox: null,
@@ -284,12 +285,13 @@ export function resolveStepOverlay(step) {
   const dy = endPt.y - startPt.y
   const dist = Math.sqrt(dx * dx + dy * dy)
 
-  const sameZone = fromZone && toZone && fromZone.id === toZone.id
-  if (!sourceBox || !targetBox || dist < 0.06 || sameZone) {
+  if (!sourceBox || !targetBox || dist < 0.06) {
     const focusBox = sourceBox || targetBox
     const focusZone = fromZone || toZone
     return {
       mode: 'align',
+      sourceOrigin: sourceOrigin,
+      targetOrigin: targetOrigin,
       badge: '原位归拢',
       vectorText: (focusZone ? focusZone.label : '当前区域') + ' · 就地整理',
       sourceBox: focusBox,
@@ -310,12 +312,20 @@ export function resolveStepOverlay(step) {
     y: clamp01(midY - lift)
   }
 
-  const arrow = arrowBetween(fromZone, toZone) || '→'
+  // 同一区域也可能发生实际位移，此时方向由中心点决定，而非原地符号。
+  let arrow = arrowBetween(fromZone, toZone)
+  if (!arrow || arrow === '◉') {
+    const direction = Math.round(Math.atan2(dy, dx) / (Math.PI / 4))
+    const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗']
+    arrow = arrows[(direction + 8) % 8]
+  }
   const fromLabel = fromZone ? fromZone.label : '起点'
   const toLabel = toZone ? toZone.label : '目标位'
 
   return {
     mode: 'move',
+    sourceOrigin: sourceOrigin,
+    targetOrigin: targetOrigin,
     badge: '轨迹指引',
     vectorText: fromLabel + ' ' + arrow + ' ' + toLabel,
     sourceBox: sourceBox,

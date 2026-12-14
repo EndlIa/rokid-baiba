@@ -11,6 +11,7 @@ import { capturePhoto } from '../../utils/camera.js'
 import { resolveStepOverlay } from '../../utils/spatial.js'
 import { buildPhotoEdgeLayer, renderArScene } from '../../utils/visionCanvas.js'
 import { createVoiceController } from '../../utils/voice.js'
+import { createCommandRecognizer } from '../../utils/voiceCommands.js'
 import {
   PHASE,
   intentFor,
@@ -51,7 +52,8 @@ export default {
     motionFrame: 0,
     edgeReady: false,
     canvasUnavailable: false,
-    voiceStatus: ''
+    voiceStatus: '',
+    commandStatus: ''
   },
 
   onLoad(query) {
@@ -70,6 +72,9 @@ export default {
     this._motionTimer = null
     this._visible = true
     this._voice = createVoiceController(message => { if (!this._disposed) this.setData({ voiceStatus: message }) })
+    this._commandVoice = createCommandRecognizer(typeof SpeechRecognition === 'undefined' ? null : SpeechRecognition,
+      message => { if (!this._disposed && this._visible && this.data.phase === PHASE.GUIDING) this.setData({ commandStatus: message }) },
+      command => this._handleVoiceCommand(command))
 
     if (typeof this.enableWorldAwareness === 'function') {
       try {
@@ -108,13 +113,21 @@ export default {
   },
 
   onHide() {
+    if (this._enterTimer) clearTimeout(this._enterTimer)
+    this._enterTimer = null
+    this._longEnter = false
     this._visible = false
     if (this._voice) this._voice.stop()
+    if (this._commandVoice) this._commandVoice.abort()
+    this.setData({ commandStatus: '' })
     this._stopMotion()
   },
 
   onUnload() {
     this._disposed = true
+    if (this._enterTimer) clearTimeout(this._enterTimer)
+    this._enterTimer = null
+    if (this._commandVoice) this._commandVoice.abort()
     if (this._voice) this._voice.stop()
     this._photoVersion++
     this._stopMotion()
@@ -135,6 +148,13 @@ export default {
   onKeyDown(event) {
     if (Date.now() - this._armedAt < ARM_MS) return
     const code = event.code
+    if (code === 'Enter' && this.data.phase === PHASE.GUIDING && !this._enterTimer && !this._longEnter) {
+      this._enterTimer = setTimeout(() => {
+        this._enterTimer = null
+        this._longEnter = true
+        this.onTapVoiceCommand()
+      }, 900)
+    }
     if (code === 'ArrowUp' || code === 'ArrowLeft') {
       this._moveByDirection(-1)
     } else if (code === 'ArrowDown' || code === 'ArrowRight') {
@@ -146,7 +166,9 @@ export default {
     if (Date.now() - this._armedAt < ARM_MS) return
     const code = event.code
     if (code === 'Enter') {
+      if (this._enterTimer) { clearTimeout(this._enterTimer); this._enterTimer = null }
       event.preventDefault()
+      if (this._longEnter) { this._longEnter = false; return }
       this._primary()
     } else if (
       code === 'ArrowUp' ||
@@ -196,6 +218,7 @@ export default {
     this._state = Object.assign({}, this._state, patch || {})
     if (oldPhase === PHASE.GUIDING && this._state.phase !== PHASE.GUIDING) {
       this._canvasCtx = null
+      if (this._commandVoice) this._commandVoice.abort()
       if (this._voice) this._voice.stop()
     }
     const chrome = chromeFor(this._state)
@@ -275,8 +298,9 @@ export default {
 
   _setStep(index) {
     if (!this._plan) return
+    if (this._commandVoice) this._commandVoice.abort()
     if (this._voice) this._voice.stop()
-    this.setData({ voiceStatus: '' })
+    this.setData({ voiceStatus: '', commandStatus: '' })
     const position = clampStep(index, this.data.stepTotal)
     const step = this._plan.steps[position]
     const overlay = resolveStepOverlay(step)
@@ -284,17 +308,46 @@ export default {
       stepIdx: position,
       title: step.title,
       description: step.description,
-      arBadge: overlay.badge,
+      arBadge: overlay.sourceOrigin === 'zone' || overlay.targetOrigin === 'zone' ? '方位示意' : overlay.badge,
       arVector: overlay.vectorText
     })
     this._redrawArCanvas(step)
   },
 
+  onTapVoiceCommand() {
+    if (!this._visible || this._disposed || this.data.phase !== PHASE.GUIDING || !this._commandVoice) return
+    if (this._voice) this._voice.stop()
+    this._commandVoice.start()
+  },
+
+  _handleVoiceCommand(command) {
+    if (!this._visible || this._disposed || this.data.phase !== PHASE.GUIDING) return
+    if (command === 'next') {
+      if (this.data.stepIdx + 1 < this.data.stepTotal) {
+        this._moveStep(1)
+        this.setData({ commandStatus: '已切换下一步' })
+      } else this.setData({ commandStatus: '已是最后一步；完成请手动确认' })
+    } else if (command === 'previous') {
+      if (this.data.stepIdx > 0) {
+        this._moveStep(-1)
+        this.setData({ commandStatus: '已切换上一步' })
+      } else this.setData({ commandStatus: '已是第一步' })
+    } else if (command === 'speak') {
+      this.onTapSpeak()
+      this.setData({ commandStatus: '语音识别已结束' })
+    } else if (command === 'stop') {
+      this.onTapStopVoice()
+      this.setData({ commandStatus: '语音识别已结束' })
+    }
+  },
+
   onTapSpeak() {
+    if (this._commandVoice) this._commandVoice.abort()
     if (this.data.phase === PHASE.GUIDING && this._voice) this._voice.speak(this.data.title + '。' + this.data.description)
   },
 
   onTapStopVoice() {
+    if (this._commandVoice) this._commandVoice.abort()
     if (this._voice) this._voice.stop()
     this.setData({ voiceStatus: '已停止语音' })
   },
@@ -324,6 +377,7 @@ export default {
       })
     } catch (e) {
       console.error('[摆摆] 绘制 AR 画布失败', e)
+      this.setData({ canvasUnavailable: true })
     }
   },
 
@@ -373,7 +427,7 @@ export default {
       stepTotal: plan.steps.length,
       title: step.title,
       description: step.description,
-      arBadge: overlay.badge,
+      arBadge: overlay.sourceOrigin === 'zone' || overlay.targetOrigin === 'zone' ? '方位示意' : overlay.badge,
       arVector: overlay.vectorText,
       errorStage: '',
       errorMsg: '',
@@ -563,14 +617,16 @@ export default {
         <text class="hero">{{title}}</text>
         <text class="desc">{{description}}</text>
         <view class="voice-actions"><text class="voice-control" bindtap="onTapSpeak">播报此步</text><text class="voice-control" bindtap="onTapStopVoice">停止</text></view>
+        <text class="voice-control" bindtap="onTapVoiceCommand">语音指令（镜腿长按）</text>
+        <text class="voice-status">{{commandStatus || '支持：下一步、上一步、播报、停止'}}</text>
         <text class="voice-status">{{voiceStatus}}</text>
       </view>
       <view class="split-right">
         <view class="ar-canvas-panel">
           <canvas id="arCanvas" class="ar-canvas" width="200" height="150"></canvas>
           <view class="ar-meta-bar">
-            <text class="ar-meta-badge">{{canvasUnavailable ? '图示不可用' : edgeReady ? '照片线稿' : '示意底图'}}</text>
-            <text class="ar-meta-vector">{{arVector}}</text>
+            <text class="ar-meta-badge">{{canvasUnavailable ? '图示不可用' : edgeReady ? '照片线稿·静态' : '示意底图·非实时'}}</text>
+            <text class="ar-meta-vector">{{arBadge}} {{arVector}}</text>
           </view>
         </view>
       </view>

@@ -6,7 +6,7 @@ import { roomFrame } from './roomTransition.js'
 const DECISIONS = ['待决定', '保留', '捐赠', '回收', '待定']
 export function createFeaturePage(mode, goals) {
   return {
-    data: { mode, goals, goalIndex: 0, goal: goals[0], phase: 'ready', index: 0, total: 0, title: '', detail: '', uncertainty: '', errorStage: '', errorMsg: '', decision: 0, decisionText: DECISIONS[0], review: '', pulse: 0 },
+    data: { mode, goals, goalIndex: 0, goal: goals[0], phase: 'ready', index: 0, total: 0, title: '', detail: '', uncertainty: '', errorStage: '', errorMsg: '', decision: 0, decisionText: DECISIONS[0], review: '', pulse: 0, roomCanvasError: false },
     onLoad() { this._disposed = false; this._visible = true; this._busy = false; this._items = []; this._decisions = []; this._armedAt = Date.now(); this._lastMove = 0; this._startPulse() },
     onShow() { this._visible = true; this._armedAt = Date.now(); this._startPulse(); if (this.data.phase === 'result' && mode === 'room') this.setData({ pulse: this.data.pulse }, () => this._drawRoom()) },
     onReady() { if (this.data.phase === 'result' && mode === 'room') this._drawRoom() },
@@ -81,14 +81,15 @@ export function createFeaturePage(mode, goals) {
     _drawRoom(nodes) {
       if (mode !== 'room' || !this._visible || this.data.phase !== 'result' || !this._items[this.data.index]) return
       try {
-        const ctx = wx.createCanvasContext('roomCanvas'); if (!ctx) return
+        const ctx = wx.createCanvasContext('roomCanvas'); if (!ctx) { if (!this.data.roomCanvasError) this.setData({ roomCanvasError: true }); return }
+        if (this.data.roomCanvasError) this.setData({ roomCanvasError: false })
         const plan = this._items[this.data.index]; const w = 190; const h = 140
         ctx.clearRect(0, 0, w, h); ctx.fillStyle = '#001809'; ctx.fillRect(0, 0, w, h)
         ctx.strokeStyle = 'rgba(64,255,94,0.24)'; ctx.lineWidth = 1
         for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(i * w / 4, 0); ctx.lineTo(i * w / 4, h); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, i * h / 4); ctx.lineTo(w, i * h / 4); ctx.stroke() }
         for (const n of nodes || plan.nodes) { const x = 8 + n.x * 1.3; const y = 8 + n.y * 0.95; const alpha = n.alpha === undefined ? 1 : n.alpha; ctx.fillStyle = 'rgba(64,255,94,' + (0.14 * alpha) + ')'; ctx.fillRect(x, y, 48, 25); ctx.strokeStyle = 'rgba(64,255,94,' + alpha + ')'; ctx.strokeRect(x, y, 48, 25); ctx.fillStyle = 'rgba(64,255,94,' + alpha + ')'; ctx.font = '10px sans-serif'; ctx.fillText(n.label, x + 3, y + 16, 42) }
         ctx.flush()
-      } catch (error) { /* 文本方案仍可阅读 */ }
+      } catch (error) { if (!this.data.roomCanvasError) this.setData({ roomCanvasError: true }) }
     },
     _previous() { if (this.data.phase === 'result' && mode === 'declutter') this._decisions[this.data.index] = this.data.decision; if (this.data.phase === 'result' || this.data.phase === 'review') this._show(Math.max(0, this.data.index - 1), this.data.phase) },
     _next() { if (this.data.phase === 'result' || this.data.phase === 'review') this._show(Math.min(this._items.length - (this.data.phase === 'review' ? 0 : 1), this.data.index + 1), this.data.phase) },
