@@ -5,14 +5,15 @@
 export const MASCOT = {
   url: '/assets/mascot-atlas.png',
   tile: 128,
-  cols: 10,
-  frames: 93,
+  cols: 8,
+  rows: 7,
+  frames: 53,
   size: 156, // 画布边长，也是绘制尺寸
-  frameMs: 90, // 93 帧 × 90 毫秒 ≈ 8.4 秒一轮，比原速快一些，动作才看得出来
+  frameMs: 66, // 53 帧 × 66 毫秒 ≈ 3.5 秒一轮，与原动画的 3.53 秒基本一致
   bobMs: 2400,
-  bobPx: 3,
+  bobPx: 2,
   swayMs: 3700,
-  swayPx: 1.5
+  swayPx: 1
 }
 
 // 按经过的毫秒数取当前帧号

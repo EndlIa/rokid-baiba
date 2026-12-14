@@ -30,7 +30,7 @@
 - `utils/appInfo.js` — 应用名与文案
 - `utils/mascot.js` — 首页吉祥物的图集播放器：按经过时间取帧，并叠加程序化浮动
 - `assets/logo.png` — 智能体图标，由 `app.json` 的 `logo` 字段引用；提审时另需在 AIUI Studio 的「构建与提审」上传一份
-- `assets/mascot-atlas.png` — 离线烘焙的吉祥物动画图集（10 列 × 10 行，每格 128 像素，共 93 帧）
+- `assets/mascot-atlas.png` — 离线烘焙的吉祥物动画图集（8 列 × 7 行，每格 128 像素，共 53 帧，取自 `preset:biped:greet_01`）
 
 页面只负责渲染和编排，状态判断都走 `utils/flow.js`。
 
