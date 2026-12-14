@@ -11,12 +11,13 @@ import { readMemories, writeMemories, matchingMemories, upsertMemory } from '../
 export default {
   data: {
     phase: 'list', items: [], filtered: [], index: 0, current: null,
-    query: '', searchDraft: '', name: '', location: '', editingId: '', recordedAt: '', error: '', notice: '', action: 0, deleteChoice: 0, searchAction: 0, listening: false, voiceNote: '',
+    query: '', searchDraft: '', name: '', location: '', editingId: '', recordedAt: '', error: '', notice: '', action: 0, deleteChoice: 0, searchAction: 0, editAction: 0, listening: false, voiceNote: '',
     actions: ['浏览下一条', '添加记录', '查找物品', '更正位置', '删除记录']
   },
-  onLoad() {
+  onLoad(query) {
     this._armedAt = Date.now()
     this._lastMove = 0
+    this._addAfterLoad = !!(query && query.mode === 'add')
     this._load()
   },
   onShow() {
@@ -72,6 +73,10 @@ export default {
       const items = readMemories(wx)
       this._refresh(items, this.data.query, 0)
       this.setData({ error: '', phase: 'list' })
+      if (this._addAfterLoad) {
+        this._addAfterLoad = false
+        this.onAdd()
+      }
     } catch (error) {
       this.setData({ error: error.message, phase: 'blocked' })
     }
@@ -85,13 +90,15 @@ export default {
     this.setData({ items: items, filtered: filtered, index: selected, current: current, recordedAt: recordedAt, query: query })
   },
   onKeyDown(event) {
-    if (Date.now() - this._armedAt < 800 || (this.data.phase !== 'list' && this.data.phase !== 'confirmDelete' && this.data.phase !== 'blocked' && this.data.phase !== 'search')) return
+    if (Date.now() - this._armedAt < 800 || (this.data.phase !== 'list' && this.data.phase !== 'confirmDelete' && this.data.phase !== 'blocked' && this.data.phase !== 'search' && this.data.phase !== 'edit')) return
     const code = event.code
     if (code !== 'ArrowUp' && code !== 'ArrowLeft' && code !== 'ArrowDown' && code !== 'ArrowRight') return
     if (Date.now() - this._lastMove < 500) return
     this._lastMove = Date.now()
     const delta = code === 'ArrowUp' || code === 'ArrowLeft' ? -1 : 1
-    if (this.data.phase === 'search') {
+    if (this.data.phase === 'edit') {
+      this.setData({ editAction: Math.max(0, Math.min(1, this.data.editAction + delta)) })
+    } else if (this.data.phase === 'search') {
       this.setData({ searchAction: Math.max(0, Math.min(3, this.data.searchAction + delta)) })
     } else if (this.data.phase === 'list') {
       this.setData({ action: Math.max(0, Math.min(this.data.actions.length - 1, this.data.action + delta)), notice: '' })
@@ -110,6 +117,10 @@ export default {
       else if (this.data.searchAction === 1) this.onSearchConfirm()
       else if (this.data.searchAction === 2) this.onShowAll()
       else this.onCancel()
+    } else if (this.data.phase === 'edit' && event.code === 'Enter') {
+      event.preventDefault()
+      if (this.data.editAction === 0) this.onSave()
+      else this.onCancel()
     } else if (this.data.phase === 'confirmDelete' && event.code === 'Enter') {
       event.preventDefault()
       if (this.data.deleteChoice === 1) this.onConfirmDelete()
@@ -117,7 +128,7 @@ export default {
     } else if (this.data.phase === 'blocked' && event.code === 'Enter') {
       event.preventDefault()
       this.onRetry()
-    } else if ((this.data.phase === 'list' || this.data.phase === 'confirmDelete' || this.data.phase === 'search') &&
+    } else if ((this.data.phase === 'list' || this.data.phase === 'confirmDelete' || this.data.phase === 'search' || this.data.phase === 'edit') &&
       (event.code === 'ArrowUp' || event.code === 'ArrowDown' || event.code === 'ArrowLeft' || event.code === 'ArrowRight')) {
       event.preventDefault()
     }
@@ -135,11 +146,11 @@ export default {
     this._refresh(this.data.items, this.data.query, (this.data.index + 1) % this.data.filtered.length)
     this.setData({ notice: '' })
   },
-  onAdd() { this.setData({ phase: 'edit', editingId: '', name: '', location: '', error: '', notice: '' }) },
+  onAdd() { this.setData({ phase: 'edit', editAction: 0, editingId: '', name: '', location: '', error: '', notice: '' }) },
   onEdit() {
     const item = this.data.current
     if (!item) { this.setData({ notice: '请先选择一条记录' }); return }
-    this.setData({ phase: 'edit', editingId: item.id, name: item.name, location: item.location, error: '', notice: '' })
+    this.setData({ phase: 'edit', editAction: 0, editingId: item.id, name: item.name, location: item.location, error: '', notice: '' })
   },
   onSearch() { this.setData({ phase: 'search', searchAction: 0, searchDraft: this.data.query, voiceNote: '', error: '', notice: '' }) },
   onNameInput(event) { this.setData({ name: event.detail.value }) },
@@ -211,12 +222,12 @@ export default {
     </view>
     <view ink:if="{{phase === 'edit'}}" class="panel form">
       <text class="heading">{{editingId ? '更正记录' : '添加记录'}}</text>
-      <text class="sub">确认后保存本地文字；不拍照、不存照片</text>
+      <text class="sub">请自行填写实际位置并确认；建议不代表实际位置</text>
       <input class="input" value="{{name}}" placeholder="物品名称，如钥匙" maxLength="40" bindinput="onNameInput" />
       <input class="input" value="{{location}}" placeholder="具体位置，如书桌左侧抽屉" maxLength="100" bindinput="onLocationInput" />
       <text class="error">{{error}}</text>
-      <view class="actions"><view class="button" bindtap="onSave"><text>确认保存</text></view><view class="button quiet" bindtap="onCancel"><text>取消</text></view></view>
-      <text class="foot">请用可用键盘输入，点击按钮确认</text>
+      <view class="actions"><view class="button {{editAction === 0 ? 'selected' : ''}}" bindtap="onSave"><text>确认保存</text></view><view class="button quiet {{editAction === 1 ? 'selected' : ''}}" bindtap="onCancel"><text>取消</text></view></view>
+      <text class="foot">键盘输入 · 滑动选择 · 单击确认 · 双击返回</text>
     </view>
     <view ink:if="{{phase === 'search'}}" class="panel form">
       <text class="heading">查找物品</text><text class="sub">名称或位置关键词</text>

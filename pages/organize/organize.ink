@@ -10,6 +10,7 @@ import { GOALS, EXAMPLE_PLAN, analyzeDesk, reviewDesk } from '../../utils/organi
 import { capturePhoto } from '../../utils/camera.js'
 import { resolveStepOverlay } from '../../utils/spatial.js'
 import { buildPhotoEdgeLayer, renderArScene } from '../../utils/visionCanvas.js'
+import { createVoiceController } from '../../utils/voice.js'
 import {
   PHASE,
   intentFor,
@@ -49,7 +50,8 @@ export default {
     showSecondary: false,
     motionFrame: 0,
     edgeReady: false,
-    canvasUnavailable: false
+    canvasUnavailable: false,
+    voiceStatus: ''
   },
 
   onLoad(query) {
@@ -67,6 +69,7 @@ export default {
     this._photoVersion = 0
     this._motionTimer = null
     this._visible = true
+    this._voice = createVoiceController(message => { if (!this._disposed) this.setData({ voiceStatus: message }) })
 
     if (typeof this.enableWorldAwareness === 'function') {
       try {
@@ -106,11 +109,13 @@ export default {
 
   onHide() {
     this._visible = false
+    if (this._voice) this._voice.stop()
     this._stopMotion()
   },
 
   onUnload() {
     this._disposed = true
+    if (this._voice) this._voice.stop()
     this._photoVersion++
     this._stopMotion()
     this._cameraCtx = null
@@ -189,7 +194,10 @@ export default {
   _render(patch, callback) {
     const oldPhase = this._state.phase
     this._state = Object.assign({}, this._state, patch || {})
-    if (oldPhase === PHASE.GUIDING && this._state.phase !== PHASE.GUIDING) this._canvasCtx = null
+    if (oldPhase === PHASE.GUIDING && this._state.phase !== PHASE.GUIDING) {
+      this._canvasCtx = null
+      if (this._voice) this._voice.stop()
+    }
     const chrome = chromeFor(this._state)
     const data = Object.assign({}, patch || {}, chrome)
     data.phase = this._state.phase
@@ -208,8 +216,10 @@ export default {
       this._advanceStep()
     } else if (intent === 'retake') {
       this._startRetakeCapture()
+    } else if (intent === 'remember') {
+      this.onTapRemember()
     } else if (intent === 'exit') {
-      wx.navigateBack()
+      this._finishOrganizing()
     } else if (intent === 'retry') {
       if (this._errorContext === 'review') {
         this._render({ phase: PHASE.DONE, doneIdx: 1, errorStage: '', errorMsg: '' })
@@ -217,6 +227,23 @@ export default {
         this._render({ phase: PHASE.READY, errorStage: '', errorMsg: '' })
       }
     }
+  },
+
+  _finishOrganizing() {
+    wx.navigateBack()
+  },
+
+  onTapRemember() {
+    if (this._navigatingMemory) return
+    this._navigatingMemory = true
+    wx.navigateTo({
+      url: '/pages/memory/memory?mode=add',
+      fail: () => {
+        this._navigatingMemory = false
+        this.setData({ hint: '无法打开物品记忆，请重试或返回首页进入' })
+      },
+      complete: () => { this._navigatingMemory = false }
+    })
   },
 
   _moveByDirection(delta) {
@@ -232,7 +259,7 @@ export default {
     } else if (phase === PHASE.GUIDING) {
       this._moveStep(delta)
     } else if (phase === PHASE.DONE && !this.data.isExample) {
-      const nextDone = moveIndex(this.data.doneIdx, delta, 2)
+      const nextDone = moveIndex(this.data.doneIdx, delta, 3)
       if (nextDone !== this.data.doneIdx) {
         this._render({ doneIdx: nextDone })
       }
@@ -248,6 +275,8 @@ export default {
 
   _setStep(index) {
     if (!this._plan) return
+    if (this._voice) this._voice.stop()
+    this.setData({ voiceStatus: '' })
     const position = clampStep(index, this.data.stepTotal)
     const step = this._plan.steps[position]
     const overlay = resolveStepOverlay(step)
@@ -261,7 +290,17 @@ export default {
     this._redrawArCanvas(step)
   },
 
+  onTapSpeak() {
+    if (this.data.phase === PHASE.GUIDING && this._voice) this._voice.speak(this.data.title + '。' + this.data.description)
+  },
+
+  onTapStopVoice() {
+    if (this._voice) this._voice.stop()
+    this.setData({ voiceStatus: '已停止语音' })
+  },
+
   _advanceStep() {
+    if (this._voice) this._voice.stop()
     const next = stepAfterAdvance(this.data.stepIdx, this.data.stepTotal)
     if (next < 0) {
       this._render({ phase: PHASE.DONE, doneIdx: 0 })
@@ -423,7 +462,7 @@ export default {
       this._render({ doneIdx: 1 })
       this._startRetakeCapture()
     } else {
-      wx.navigateBack()
+      this._finishOrganizing()
     }
   },
 
@@ -436,7 +475,7 @@ export default {
       this._moveStep(-1)
     } else if (this.data.phase === PHASE.DONE && !this.data.isExample) {
       if (this.data.doneIdx === 1) {
-        wx.navigateBack()
+        this._finishOrganizing()
       } else {
         this._startRetakeCapture()
       }
@@ -523,6 +562,8 @@ export default {
         <text class="progress">第 {{stepIdx + 1}} 步 · 共 {{stepTotal}} 步</text>
         <text class="hero">{{title}}</text>
         <text class="desc">{{description}}</text>
+        <view class="voice-actions"><text class="voice-control" bindtap="onTapSpeak">播报此步</text><text class="voice-control" bindtap="onTapStopVoice">停止</text></view>
+        <text class="voice-status">{{voiceStatus}}</text>
       </view>
       <view class="split-right">
         <view class="ar-canvas-panel">
@@ -557,7 +598,7 @@ export default {
           data-idx="0"
         >
           <text class="goal-name {{doneIdx === 0 ? 'goal-name-active' : ''}}">结束整理</text>
-          <text class="goal-hint">回到首页，结束本次整理</text>
+          <text class="goal-hint">返回首页；也可在下方记录物品位置</text>
         </view>
         <view
           class="goal-row {{doneIdx === 1 ? 'goal-row-active' : ''}}"
@@ -567,6 +608,7 @@ export default {
           <text class="goal-name {{doneIdx === 1 ? 'goal-name-active' : ''}}">再拍一张</text>
           <text class="goal-hint">拍下整理后的桌面，看看变化与建议</text>
         </view>
+        <view class="goal-row {{doneIdx === 2 ? 'goal-row-active' : ''}}" bindtap="onTapRemember"><text class="goal-name {{doneIdx === 2 ? 'goal-name-active' : ''}}">记录物品位置 ›</text></view>
       </view>
     </view>
 
@@ -600,6 +642,9 @@ export default {
 </page>
 
 <style>
+.voice-actions { display: flex; flex-direction: row; gap: 12px; margin-top: 10px; }
+.voice-control { color: #40ff5e; font-size: 11px; border: 1px solid rgba(64,255,94,0.45); padding: 4px 6px; }
+.voice-status { font-size: 9px; color: rgba(64,255,94,0.6); margin-top: 4px; }
 .page-root {
   width: 480px;
   height: 352px;

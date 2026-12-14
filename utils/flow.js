@@ -20,6 +20,7 @@ export function intentFor(phase, state) {
   if (phase === PHASE.GUIDING) return 'advance'
   if (phase === PHASE.DONE) {
     if (state && !state.isExample && state.doneIdx === 1) return 'retake'
+    if (state && !state.isExample && state.doneIdx === 2) return 'remember'
     return 'exit'
   }
   if (phase === PHASE.REVIEW_RESULT) return 'exit'
@@ -122,9 +123,10 @@ export function chromeFor(state) {
       }
     }
     const isRetake = state.doneIdx === 1
+    const isRemember = state.doneIdx === 2
     return {
       hint: '滑动切换 · 单击或点头确认',
-      primaryLabel: isRetake ? '再拍一张' : '结束整理',
+      primaryLabel: isRemember ? '记录物品位置' : isRetake ? '再拍一张' : '结束整理',
       secondaryLabel: isRetake ? '结束整理' : '再拍一张',
       topRight: tag,
       showSecondary: true
