@@ -225,7 +225,8 @@ export default {
     const data = Object.assign({}, patch || {}, chrome)
     data.phase = this._state.phase
     data.isExample = this._state.isExample
-    this.setData(data, callback)
+    if (typeof callback === 'function') this.setData(data, callback)
+    else this.setData(data)
     this._syncMotion()
   },
 
@@ -502,11 +503,10 @@ export default {
   },
 
   onTapGoal(event) {
-    const dataset = event.currentTarget && event.currentTarget.dataset
-    const index = dataset ? Number(dataset.idx) : 0
-    const goalIdx = clampStep(index, GOALS.length)
-    this.setData({ goalIdx: goalIdx })
-    this._render({ phase: PHASE.READY })
+    const dataset = (event.currentTarget && event.currentTarget.dataset) || (event.target && event.target.dataset)
+    const index = dataset ? Number(dataset.idx) : this.data.goalIdx
+    const goalIdx = Number.isFinite(index) ? clampStep(index, GOALS.length) : this.data.goalIdx
+    this._render({ goalIdx: goalIdx, phase: PHASE.READY })
   },
 
   onTapDoneOption(event) {
