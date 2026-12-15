@@ -7,6 +7,7 @@
 <script setup>
 import wx from 'wx'
 import { appInfo } from '../../utils/appInfo.js'
+import { createHeadGestureSettings, createHeadGestureController } from '../../utils/headGesture.js'
 import { MASCOT, mascotFrameAt, mascotOffsetAt, loadMascotAtlas, drawMascot } from '../../utils/mascot.js'
 
 const ACTIONS = [
@@ -30,7 +31,10 @@ export default {
     activeDetail: ACTIONS[0].detail,
     position: '01 / 06',
     mascotReady: false,
-    cardMotion: false
+    cardMotion: false,
+    headEnabled: false,
+    headNote: '',
+    headFocus: false
   },
 
   onLoad() {
@@ -46,6 +50,11 @@ export default {
     this._mascotGeneration = 0
     this._navigating = false
     this._disposed = false
+    this._headSettings = createHeadGestureSettings(wx)
+    const saved = this._headSettings.get()
+    this._headController = createHeadGestureController(this._headSettings)
+    this.setData({ headEnabled: saved.enabled })
+    this._headActive = false
   },
 
   onReady() {
@@ -54,6 +63,7 @@ export default {
 
   onUnload() {
     this._disposed = true
+    this._stopHead()
     this._stopMascot()
     if (this._mascotBitmap && typeof this._mascotBitmap.close === 'function') this._mascotBitmap.close()
     this._mascotBitmap = null
@@ -61,6 +71,7 @@ export default {
   },
 
   onHide() {
+    this._stopHead()
     this._stopMascot()
   },
 
@@ -68,8 +79,63 @@ export default {
     this._mascotVisible = true
     this._navigating = false
     this._armedAt = Date.now()
-    this.setData({ boundaryHint: '' })
+    this.setData({ boundaryHint: '', headFocus: false })
+    this._startHead()
     this._startMascot()
+  },
+
+  _startHead() {
+    if (!this._headSettings || !this._headController) return
+    const setting = this._headSettings.get()
+    this.setData({ headEnabled: setting.enabled })
+    if (!setting.enabled) {
+      this.setData({ headNote: setting.persistent ? '' : '设置未能保存，重启后请检查' })
+      return
+    }
+    if (typeof this.enableWorldAwareness !== 'function') {
+      this.setData({ headNote: '设备不支持头动，请使用按键' })
+      return
+    }
+    try {
+      this.enableWorldAwareness()
+      this._headActive = true
+      this._headController.show()
+      this.setData({ headNote: setting.persistent ? '摇头切换 · 点头确认' : '头动开启但设置未保存，重启后检查' })
+    } catch (error) {
+      this._headActive = false
+      this.setData({ headNote: '头动启动失败，请使用按键' })
+    }
+  },
+
+  _stopHead() {
+    if (this._headController) this._headController.hide()
+    if (this._headActive && typeof this.disableWorldAwareness === 'function') {
+      try { this.disableWorldAwareness() } catch (error) {}
+    }
+    this._headActive = false
+  },
+
+  onTapHeadToggle() {
+    if (!this._headSettings) return
+    const next = !this._headSettings.get().enabled
+    this._stopHead()
+    const setting = this._headSettings.set(next)
+    this.setData({ headEnabled: setting.enabled, headFocus: false, headNote: setting.persistent ? (next ? '头动已开启' : '头动已关闭') : '设置未能保存，重启后请检查' })
+    if (next) this._startHead()
+  },
+
+  onHeadGesture(event) {
+    if (!this._headActive || !this._headController || this._navigating) return
+    const gesture = this._headController.handle(event)
+    if (gesture === 'shake') {
+      this.setData({ headFocus: false })
+      this._select((this.data.selectedIdx + 1) % ACTIONS.length)
+      this.setData({ headNote: '摇头 · 已切换' })
+    } else if (gesture === 'nod') {
+      if (this.data.headFocus) return
+      this.setData({ headNote: '点头 · 进入' })
+      this._activate()
+    }
   },
 
   // 图集只在第一次加载，之后复用；任何一步失败都保留文字兜底
@@ -160,6 +226,10 @@ export default {
     this._lastDirTime = stamp
     this._lastDelta = delta
 
+    if ((delta > 0 && this.data.selectedIdx === ACTIONS.length - 1 && !this.data.headFocus) || (delta < 0 && this.data.headFocus)) {
+      this.setData({ headFocus: delta > 0, boundaryHint: '' })
+      return
+    }
     const next = Math.min(ACTIONS.length - 1, Math.max(0, this.data.selectedIdx + delta))
     if (next === this.data.selectedIdx) {
       this.setData({ boundaryHint: delta < 0 ? '已经是第一个了' : '已经是最后一个了' })
@@ -176,6 +246,7 @@ export default {
   },
 
   _activate() {
+    if (this.data.headFocus) { this.onTapHeadToggle(); return }
     const action = ACTIONS[this.data.selectedIdx]
     if (!action || this._navigating) return
     this._navigating = true
@@ -203,6 +274,7 @@ export default {
   <view class="page-root">
     <view class="topbar">
       <text class="topbar-title">{{appName}}</text>
+      <view class="head-toggle {{headFocus ? 'head-toggle-focus' : ''}}" bindtap="onTapHeadToggle"><text class="head-toggle-text">头动 {{headEnabled ? '开' : '关'}}</text></view>
     </view>
 
     <view class="body">
@@ -233,7 +305,7 @@ export default {
     </view>
 
     <view class="hint-bar">
-      <text class="hint-text">{{boundaryHint || '滑动切换 · 单击确认 · 双击返回'}}</text>
+      <text class="hint-text">{{headFocus ? '单击切换头动开关 · 滑动返回功能' : boundaryHint || headNote || '滑动切换 · 单击确认 · 双击返回'}}</text>
     </view>
   </view>
 </page>
@@ -254,8 +326,12 @@ export default {
   display: flex;
   flex-direction: row;
   align-items: center;
+  justify-content: space-between;
   padding: 0 0 0 2px;
 }
+.head-toggle { border: 1px solid rgba(64,255,94,0.35); padding: 4px 9px; }
+.head-toggle-focus { border-color: #40ff5e; background-color: rgba(64,255,94,0.22); }
+.head-toggle-text { color: #40ff5e; font-size: 10px; }
 
 .topbar-title {
   font-size: 16px;

@@ -12,6 +12,7 @@ import { resolveStepOverlay } from '../../utils/spatial.js'
 import { buildPhotoEdgeLayer, renderArScene } from '../../utils/visionCanvas.js'
 import { createVoiceController } from '../../utils/voice.js'
 import { createCommandRecognizer } from '../../utils/voiceCommands.js'
+import { createHeadGestureSettings, createHeadGestureController } from '../../utils/headGesture.js'
 import {
   PHASE,
   intentFor,
@@ -53,7 +54,8 @@ export default {
     edgeReady: false,
     canvasUnavailable: false,
     voiceStatus: '',
-    commandStatus: ''
+    commandStatus: '',
+    headFeedback: ''
   },
 
   onLoad(query) {
@@ -76,11 +78,9 @@ export default {
       message => { if (!this._disposed && this._visible && this.data.phase === PHASE.GUIDING) this.setData({ commandStatus: message }) },
       command => this._handleVoiceCommand(command))
 
-    if (typeof this.enableWorldAwareness === 'function') {
-      try {
-        this.enableWorldAwareness()
-      } catch (e) {}
-    }
+    this._headSettings = createHeadGestureSettings(wx)
+    this._headController = createHeadGestureController(this._headSettings)
+    this._headActive = false
 
     const isExample = !!(query && query.mode === 'example')
     this._state = {
@@ -109,7 +109,11 @@ export default {
   onShow() {
     this._armedAt = Date.now()
     this._visible = true
-    this._syncMotion()
+    if (this._headSettings && this._headSettings.get().enabled && typeof this.enableWorldAwareness === 'function') {
+      try { this.enableWorldAwareness(); this._headActive = true; this._headController.show() } catch (e) { this._headActive = false }
+    }
+    if (this._state && this._state.phase === PHASE.GOAL) this._render()
+    else this._syncMotion()
   },
 
   onHide() {
@@ -117,6 +121,9 @@ export default {
     this._enterTimer = null
     this._longEnter = false
     this._visible = false
+    if (this._headController) this._headController.hide()
+    if (this._headActive && typeof this.disableWorldAwareness === 'function') { try { this.disableWorldAwareness() } catch (e) {} }
+    this._headActive = false
     if (this._voice) this._voice.stop()
     if (this._commandVoice) this._commandVoice.abort()
     this.setData({ commandStatus: '' })
@@ -125,6 +132,7 @@ export default {
 
   onUnload() {
     this._disposed = true
+    if (this._headController) this._headController.hide()
     if (this._enterTimer) clearTimeout(this._enterTimer)
     this._enterTimer = null
     if (this._commandVoice) this._commandVoice.abort()
@@ -139,9 +147,14 @@ export default {
   },
 
   onHeadGesture(event) {
-    if (Date.now() - this._armedAt < ARM_MS) return
-    if (event && event.gesture === 'nod') {
-      this._primary()
+    // 只允许目标选择阶段处理头动，不能通过点头触发拍照或后续操作。
+    if (!this._visible || !this._headActive || this._disposed || !this._state || this._state.phase !== PHASE.GOAL || !this._headController) return
+    const action = this._headController.handle(event)
+    if (action === 'shake') {
+      const next = (this.data.goalIdx + 1) % GOALS.length
+      this.setData({ goalIdx: next, headFeedback: '摇头：已切换至' + GOALS[next].name })
+    } else if (action === 'nod') {
+      this._render({ phase: PHASE.READY, headFeedback: '点头：已确认目标，请单击拍照' })
     }
   },
 
@@ -223,6 +236,10 @@ export default {
     }
     const chrome = chromeFor(this._state)
     const data = Object.assign({}, patch || {}, chrome)
+    // 头动仅用于目标选择，其他阶段不应提示点头操作。
+    if (this._state.phase === PHASE.GOAL) data.hint = this._headActive
+      ? '摇头切换 · 单击或点头确认' : '滑动选择 · 单击确认'
+    else if (data.hint) data.hint = data.hint.replace(/单击或点头/g, '单击')
     data.phase = this._state.phase
     data.isExample = this._state.isExample
     if (typeof callback === 'function') this.setData(data, callback)
@@ -233,7 +250,7 @@ export default {
   _primary() {
     const intent = intentFor(this.data.phase, this._state)
     if (intent === 'confirm') {
-      this._render({ phase: PHASE.READY })
+      this._render({ phase: PHASE.READY, headFeedback: '' })
     } else if (intent === 'capture') {
       this._startCapture()
     } else if (intent === 'advance') {
@@ -279,7 +296,7 @@ export default {
     const phase = this.data.phase
     if (phase === PHASE.GOAL) {
       const next = moveIndex(this.data.goalIdx, delta, GOALS.length)
-      if (next !== this.data.goalIdx) this.setData({ goalIdx: next })
+      if (next !== this.data.goalIdx) this.setData({ goalIdx: next, headFeedback: '' })
     } else if (phase === PHASE.GUIDING) {
       this._moveStep(delta)
     } else if (phase === PHASE.DONE && !this.data.isExample) {
@@ -506,7 +523,7 @@ export default {
     const dataset = (event.currentTarget && event.currentTarget.dataset) || (event.target && event.target.dataset)
     const index = dataset ? Number(dataset.idx) : this.data.goalIdx
     const goalIdx = Number.isFinite(index) ? clampStep(index, GOALS.length) : this.data.goalIdx
-    this._render({ goalIdx: goalIdx, phase: PHASE.READY })
+    this._render({ goalIdx: goalIdx, phase: PHASE.READY, headFeedback: '' })
   },
 
   onTapDoneOption(event) {
@@ -566,7 +583,7 @@ export default {
       <view class="split-left">
         <text class="prompt">{{goals[goalIdx].name}}</text>
         <text class="hero">看向书桌</text>
-        <text class="desc">把桌面整体放进画面，单击或点头拍照</text>
+        <text class="desc">把桌面整体放进画面，单击拍照</text>
       </view>
       <view class="split-right">
         <view class="vf-box">
@@ -692,7 +709,7 @@ export default {
     </view>
 
     <view class="hint-bar">
-      <text class="hint-text">{{hint}}</text>
+      <text class="hint-text">{{headFeedback && (phase === 'goal' || phase === 'ready') ? headFeedback : hint}}</text>
     </view>
   </view>
 </page>
