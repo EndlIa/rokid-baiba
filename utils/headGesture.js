@@ -1,4 +1,4 @@
-// Opt-in only. Storage is injected; a failed read never enables by accident.
+// Page integrations may provide an always-enabled settings adapter; storage remains available for legacy callers.
 export const HEAD_GESTURE_KEY = 'baibai.head-gesture.enabled.v1'
 let sessionOverride = null
 

@@ -7,26 +7,77 @@
 <script setup>
 import wx from 'wx'
 import { readMemories, writeMemories, matchingMemories, upsertMemory } from '../../utils/memory.js'
+import { createHeadGestureController } from '../../utils/headGesture.js'
 
 export default {
   data: {
     phase: 'list', items: [], filtered: [], index: 0, current: null,
-    query: '', searchDraft: '', name: '', location: '', editingId: '', recordedAt: '', error: '', notice: '', action: 0, deleteChoice: 0, searchAction: 0, editAction: 0, listening: false, voiceNote: '',
+    query: '', searchDraft: '', name: '', location: '', editingId: '', recordedAt: '', error: '', notice: '', headNote: '', action: 0, deleteChoice: 0, searchAction: 0, editAction: 0, listening: false, voiceNote: '',
     actions: ['浏览下一条', '添加记录', '查找物品', '更正位置', '删除记录']
   },
   onLoad(query) {
     this._armedAt = Date.now()
     this._lastMove = 0
+    this._disposed = false
+    this._headController = createHeadGestureController({ get: () => ({ enabled: true }) })
+    this._headActive = false
     this._addAfterLoad = !!(query && query.mode === 'add')
     this._load()
   },
   onShow() {
     this._armedAt = Date.now()
+    this._visible = true
+    if (this._headController && typeof this.enableWorldAwareness === 'function') {
+      try { this.enableWorldAwareness(); this._headActive = true; this._headController.show(); this.setData({ headNote: '摇头浏览/选择 · 点头执行' }) }
+      catch (error) { this._headActive = false; this.setData({ headNote: '头动不可用，请使用触控板' }) }
+    }
     // Returning from another page should not silently overwrite newer records.
     if (this.data.phase === 'list') this._load()
   },
-  onHide() { this._abortVoice() },
-  onUnload() { this._abortVoice() },
+  onHide() {
+    this._visible = false
+    if (this._headController) this._headController.hide()
+    if (this._headActive && typeof this.disableWorldAwareness === 'function') { try { this.disableWorldAwareness() } catch (error) {} }
+    this._headActive = false
+    this._abortVoice()
+  },
+  onUnload() {
+    this._disposed = true
+    if (this._headController) this._headController.hide()
+    if (this._headActive && typeof this.disableWorldAwareness === 'function') { try { this.disableWorldAwareness() } catch (error) {} }
+    this._headActive = false
+    this._abortVoice()
+  },
+  onHeadGesture(event) {
+    if (!this._visible || !this._headActive || this._disposed || !this._headController) return
+    const gesture = this._headController.handle(event)
+    if (gesture === 'shake') {
+      if (this.data.phase === 'list') {
+        this.setData({ action: (this.data.action + 1) % this.data.actions.length, notice: '', headNote: '摇头：已切换操作' })
+      } else if (this.data.phase === 'confirmDelete') {
+        this.setData({ deleteChoice: this.data.deleteChoice === 0 ? 1 : 0, headNote: '摇头：切换确认选项' })
+      } else if (this.data.phase === 'search') {
+        this.setData({ searchAction: (this.data.searchAction + 1) % 4, headNote: '摇头：已切换操作' })
+      } else if (this.data.phase === 'edit') {
+        this.setData({ editAction: this.data.editAction === 0 ? 1 : 0, headNote: '摇头：切换操作' })
+      }
+    } else if (gesture === 'nod') {
+      this.setData({ headNote: '点头：执行当前操作' })
+      if (this.data.phase === 'list') this._activate()
+      else if (this.data.phase === 'confirmDelete') {
+        if (this.data.deleteChoice === 1) this.onConfirmDelete()
+        else this.onCancel()
+      } else if (this.data.phase === 'search') {
+        if (this.data.searchAction === 0) this.onVoiceSearch()
+        else if (this.data.searchAction === 1) this.onSearchConfirm()
+        else if (this.data.searchAction === 2) this.onShowAll()
+        else this.onCancel()
+      } else if (this.data.phase === 'edit') {
+        if (this.data.editAction === 0) this.onSave()
+        else this.onCancel()
+      } else if (this.data.phase === 'blocked') this.onRetry()
+    }
+  },
   _abortVoice() {
     const recognition = this._recognition
     this._recognition = null
@@ -209,7 +260,7 @@ export default {
         <view ink:if="{{current}}"><text class="item-name">{{current.name}}</text><text class="location">{{current.location}}</text></view>
         <view ink:else><text class="item-name">还没有匹配的记录</text><text class="location">添加物品，或换个关键词</text></view>
         <text class="sub" ink:if="{{current}}">上次记录：{{recordedAt}} · 位置可能已变动</text>
-        <text class="sub">{{notice}}</text>
+        <text class="sub">{{notice}}</text><text class="sub">{{headNote}}</text>
       </view>
       <view class="actions">
         <view class="action {{action === 0 ? 'selected' : ''}}" bindtap="onNext"><text>下一条</text></view>
@@ -218,7 +269,7 @@ export default {
         <view class="action {{action === 3 ? 'selected' : ''}}" bindtap="onEdit"><text>更正</text></view>
         <view class="action {{action === 4 ? 'selected' : ''}}" bindtap="onDelete"><text>删除</text></view>
       </view>
-      <text class="foot">滑动选择 · 单击执行 · 双击返回</text>
+      <text class="foot">摇头浏览/选择 · 点头执行 · 触控板也可用 · 双击返回</text>
     </view>
     <view ink:if="{{phase === 'edit'}}" class="panel form">
       <text class="heading">{{editingId ? '更正记录' : '添加记录'}}</text>
@@ -241,7 +292,7 @@ export default {
       <text class="heading">删除这条记录？</text><text class="location">{{current.name}} · {{current.location}}</text>
       <text class="sub">仅删除本地文字记录，不能撤销</text><text class="error">{{error}}</text>
       <view class="actions"><view class="button {{deleteChoice === 0 ? 'selected' : ''}}" bindtap="onCancel"><text>取消</text></view><view class="button {{deleteChoice === 1 ? 'selected' : ''}}" bindtap="onConfirmDelete"><text>确认删除</text></view></view>
-      <text class="foot">滑动选择 · 单击确认</text>
+      <text class="foot">摇头切换 · 点头确认；默认取消，明确选择确认删除后才会删除</text>
     </view>
   </view>
 </page>

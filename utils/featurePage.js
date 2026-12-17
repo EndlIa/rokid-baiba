@@ -2,16 +2,18 @@ import wx from 'wx'
 import { capturePhoto } from './camera.js'
 import { analyzeFeature } from './featureAnalysis.js'
 import { roomFrame } from './roomTransition.js'
+import { createHeadGestureController } from './headGesture.js'
 
 const DECISIONS = ['待决定', '保留', '捐赠', '回收', '待定']
 export function createFeaturePage(mode, goals) {
   return {
-    data: { mode, goals, goalIndex: 0, goal: goals[0], phase: 'ready', index: 0, total: 0, title: '', detail: '', uncertainty: '', errorStage: '', errorMsg: '', decision: 0, decisionText: DECISIONS[0], review: '', pulse: 0, roomCanvasError: false },
-    onLoad() { this._disposed = false; this._visible = true; this._busy = false; this._items = []; this._decisions = []; this._armedAt = Date.now(); this._lastMove = 0; this._startPulse() },
-    onShow() { this._visible = true; this._armedAt = Date.now(); this._startPulse(); if (this.data.phase === 'result' && mode === 'room') this.setData({ pulse: this.data.pulse }, () => this._drawRoom()) },
+    data: { mode, goals, goalIndex: 0, goal: goals[0], phase: 'ready', index: 0, total: 0, title: '', detail: '', uncertainty: '', errorStage: '', errorMsg: '', decision: 0, decisionText: DECISIONS[0], review: '', pulse: 0, roomCanvasError: false, headFeedback: '' },
+    onLoad() { this._disposed = false; this._visible = true; this._busy = false; this._items = []; this._decisions = []; this._armedAt = Date.now(); this._lastMove = 0; this._headActive = false; this._headController = createHeadGestureController({ get: () => ({ enabled: true }) }); this._startPulse() },
+    onShow() { this._visible = true; this._armedAt = Date.now(); this._startPulse(); if (typeof this.enableWorldAwareness === 'function') { try { this.enableWorldAwareness(); this._headActive = true; this._headController.show() } catch (e) { this._headActive = false } } if (this.data.phase === 'result' && mode === 'room') this.setData({ pulse: this.data.pulse }, () => this._drawRoom()) },
     onReady() { if (this.data.phase === 'result' && mode === 'room') this._drawRoom() },
-    onHide() { this._visible = false; this._stopPulse(); this._stopRoomTransition() },
-    onUnload() { this._disposed = true; this._visible = false; this._stopPulse(); this._stopRoomTransition(); this._items = []; this._decisions = []; this._camera = null },
+    onHide() { this._visible = false; this._stopPulse(); this._stopRoomTransition(); if (this._headController) this._headController.hide(); if (this._headActive && typeof this.disableWorldAwareness === 'function') { try { this.disableWorldAwareness() } catch (e) {} } this._headActive = false },
+    onUnload() { this._disposed = true; this._visible = false; this._stopPulse(); this._stopRoomTransition(); if (this._headController) this._headController.hide(); if (this._headActive && typeof this.disableWorldAwareness === 'function') { try { this.disableWorldAwareness() } catch (e) {} } this._headActive = false; this._items = []; this._decisions = []; this._camera = null },
+    onHeadGesture(event) { if (!this._visible || !this._headActive || this._disposed || !this._headController) return; const action = this._headController.handle(event); if (!action) return; const phase = this.data.phase; if (action === 'shake') { if (phase === 'ready') this._move(1); else if (phase === 'result' && mode === 'declutter') this._move(1); else if (phase === 'result' || phase === 'review') this._next(); this.setData({ headFeedback: '摇头：已切换' }) } else if (action === 'nod') { if (phase === 'ready') this.setData({ headFeedback: '点头：已确认，请单击拍照' }); else if (phase === 'result') this._primary(); else if (phase === 'review' && this.data.index === this._items.length) this._primary(); } },
     _startPulse() { if (this._timer) return; this._timer = setInterval(() => { if (this._visible && !this._disposed) this.setData({ pulse: (this.data.pulse + 1) % 4 }) }, 600) },
     _stopPulse() { if (this._timer) clearInterval(this._timer); this._timer = null },
     onKeyDown(event) {
