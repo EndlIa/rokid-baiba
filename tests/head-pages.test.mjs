@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises'
 let stored = true
 let navigations = []
 globalThis.__mockWx = {
-  getStorageSync() { return stored }, setStorageSync(k, v) { stored = v },
   navigateTo(arg) { navigations.push(arg.url) }, navigateBack() {}, createCanvasContext() { return null }
 }
 async function loadPage(path) {
@@ -33,7 +32,7 @@ try {
   time += 1500; organize.onHeadGesture({ gesture: 'nod' }); assert.equal(organize.data.phase, 'ready')
   time += 1500; organize.onHeadGesture({ gesture: 'nod' }); assert.equal(organize.data.phase, 'ready')
   organize.onHide(); assert.equal(organize.disabledCalls, 1); organize.onUnload()
-  const disabled = await loadPage('../pages/index/index.ink'); stored = false; disabled.onLoad(); disabled.onShow(); time += 2000
-  disabled.onHeadGesture({ gesture: 'shake' }); assert.equal(disabled.data.selectedIdx, 0); disabled.onUnload()
+  const disabled = await loadPage('../pages/index/index.ink'); disabled.onLoad(); disabled.onShow(); time += 2000
+  disabled.onHeadGesture({ gesture: 'shake' }); assert.equal(disabled.data.selectedIdx, 1); disabled.onUnload()
 } finally { Date.now = originalNow }
 console.log('home and organizer head gesture integration passed')

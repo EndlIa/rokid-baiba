@@ -7,7 +7,7 @@
 <script setup>
 import wx from 'wx'
 import { appInfo } from '../../utils/appInfo.js'
-import { createHeadGestureSettings, createHeadGestureController } from '../../utils/headGesture.js'
+import { createHeadGestureController } from '../../utils/headGesture.js'
 import { MASCOT, mascotFrameAt, mascotOffsetAt, loadMascotAtlas, drawMascot } from '../../utils/mascot.js'
 
 const ACTIONS = [
@@ -32,9 +32,7 @@ export default {
     position: '01 / 06',
     mascotReady: false,
     cardMotion: false,
-    headEnabled: false,
-    headNote: '',
-    headFocus: false
+    headNote: ''
   },
 
   onLoad() {
@@ -50,10 +48,7 @@ export default {
     this._mascotGeneration = 0
     this._navigating = false
     this._disposed = false
-    this._headSettings = createHeadGestureSettings(wx)
-    const saved = this._headSettings.get()
-    this._headController = createHeadGestureController(this._headSettings)
-    this.setData({ headEnabled: saved.enabled })
+    this._headController = createHeadGestureController({ get: () => ({ enabled: true }) })
     this._headActive = false
   },
 
@@ -79,31 +74,24 @@ export default {
     this._mascotVisible = true
     this._navigating = false
     this._armedAt = Date.now()
-    this.setData({ boundaryHint: '', headFocus: false })
+    this.setData({ boundaryHint: '' })
     this._startHead()
     this._startMascot()
   },
 
   _startHead() {
-    if (!this._headSettings || !this._headController) return
-    const setting = this._headSettings.get()
-    this.setData({ headEnabled: setting.enabled })
-    if (!setting.enabled) {
-      this.setData({ headNote: setting.persistent ? '' : '设置未能保存，重启后请检查' })
-      return
-    }
-    if (typeof this.enableWorldAwareness !== 'function') {
-      this.setData({ headNote: '设备不支持头动，请使用按键' })
+    if (!this._headController || typeof this.enableWorldAwareness !== 'function') {
+      this.setData({ headNote: '头动不可用，请使用触控板' })
       return
     }
     try {
       this.enableWorldAwareness()
       this._headActive = true
       this._headController.show()
-      this.setData({ headNote: setting.persistent ? '摇头切换 · 点头确认' : '头动开启但设置未保存，重启后检查' })
+      this.setData({ headNote: '摇头切换 · 点头进入' })
     } catch (error) {
       this._headActive = false
-      this.setData({ headNote: '头动启动失败，请使用按键' })
+      this.setData({ headNote: '头动不可用，请使用触控板' })
     }
   },
 
@@ -115,24 +103,13 @@ export default {
     this._headActive = false
   },
 
-  onTapHeadToggle() {
-    if (!this._headSettings) return
-    const next = !this._headSettings.get().enabled
-    this._stopHead()
-    const setting = this._headSettings.set(next)
-    this.setData({ headEnabled: setting.enabled, headFocus: false, headNote: setting.persistent ? (next ? '头动已开启' : '头动已关闭') : '设置未能保存，重启后请检查' })
-    if (next) this._startHead()
-  },
-
   onHeadGesture(event) {
     if (!this._headActive || !this._headController || this._navigating) return
     const gesture = this._headController.handle(event)
     if (gesture === 'shake') {
-      this.setData({ headFocus: false })
       this._select((this.data.selectedIdx + 1) % ACTIONS.length)
       this.setData({ headNote: '摇头 · 已切换' })
     } else if (gesture === 'nod') {
-      if (this.data.headFocus) return
       this.setData({ headNote: '点头 · 进入' })
       this._activate()
     }
@@ -226,10 +203,6 @@ export default {
     this._lastDirTime = stamp
     this._lastDelta = delta
 
-    if ((delta > 0 && this.data.selectedIdx === ACTIONS.length - 1 && !this.data.headFocus) || (delta < 0 && this.data.headFocus)) {
-      this.setData({ headFocus: delta > 0, boundaryHint: '' })
-      return
-    }
     const next = Math.min(ACTIONS.length - 1, Math.max(0, this.data.selectedIdx + delta))
     if (next === this.data.selectedIdx) {
       this.setData({ boundaryHint: delta < 0 ? '已经是第一个了' : '已经是最后一个了' })
@@ -246,7 +219,6 @@ export default {
   },
 
   _activate() {
-    if (this.data.headFocus) { this.onTapHeadToggle(); return }
     const action = ACTIONS[this.data.selectedIdx]
     if (!action || this._navigating) return
     this._navigating = true
@@ -274,7 +246,7 @@ export default {
   <view class="page-root">
     <view class="topbar">
       <text class="topbar-title">{{appName}}</text>
-      <view class="head-toggle {{headFocus ? 'head-toggle-focus' : ''}}" bindtap="onTapHeadToggle"><text class="head-toggle-text">头动 {{headEnabled ? '开' : '关'}}</text></view>
+      <text class="head-badge">头动 + 触控板</text>
     </view>
 
     <view class="body">
@@ -305,7 +277,7 @@ export default {
     </view>
 
     <view class="hint-bar">
-      <text class="hint-text">{{headFocus ? '单击切换头动开关 · 滑动返回功能' : boundaryHint || headNote || '滑动切换 · 单击确认 · 双击返回'}}</text>
+      <text class="hint-text">{{boundaryHint || headNote || '摇头切换 · 点头进入 · 触控板也可操作'}}</text>
     </view>
   </view>
 </page>
@@ -329,9 +301,7 @@ export default {
   justify-content: space-between;
   padding: 0 0 0 2px;
 }
-.head-toggle { border: 1px solid rgba(64,255,94,0.35); padding: 4px 9px; }
-.head-toggle-focus { border-color: #40ff5e; background-color: rgba(64,255,94,0.22); }
-.head-toggle-text { color: #40ff5e; font-size: 10px; }
+.head-badge { color: rgba(64,255,94,0.65); font-size: 9px; }
 
 .topbar-title {
   font-size: 16px;

@@ -78,8 +78,7 @@ export default {
       message => { if (!this._disposed && this._visible && this.data.phase === PHASE.GUIDING) this.setData({ commandStatus: message }) },
       command => this._handleVoiceCommand(command))
 
-    this._headSettings = createHeadGestureSettings(wx)
-    this._headController = createHeadGestureController(this._headSettings)
+    this._headController = createHeadGestureController({ get: () => ({ enabled: true }) })
     this._headActive = false
 
     const isExample = !!(query && query.mode === 'example')
@@ -109,7 +108,7 @@ export default {
   onShow() {
     this._armedAt = Date.now()
     this._visible = true
-    if (this._headSettings && this._headSettings.get().enabled && typeof this.enableWorldAwareness === 'function') {
+    if (this._headController && typeof this.enableWorldAwareness === 'function') {
       try { this.enableWorldAwareness(); this._headActive = true; this._headController.show() } catch (e) { this._headActive = false }
     }
     if (this._state && this._state.phase === PHASE.GOAL) this._render()
@@ -238,7 +237,7 @@ export default {
     const data = Object.assign({}, patch || {}, chrome)
     // 头动仅用于目标选择，其他阶段不应提示点头操作。
     if (this._state.phase === PHASE.GOAL) data.hint = this._headActive
-      ? '摇头切换 · 单击或点头确认' : '滑动选择 · 单击确认'
+      ? '摇头切换 · 点头确认 · 触控板也可用' : '滑动选择 · 单击确认'
     else if (data.hint) data.hint = data.hint.replace(/单击或点头/g, '单击')
     data.phase = this._state.phase
     data.isExample = this._state.isExample
